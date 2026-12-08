@@ -18,7 +18,7 @@ import { observation_id_collision, observation_id_collision_cause } from "../obs
 import { create_observations_client, create_observations_storage } from "../observations/index.js";
 import { create_emitter, parse_snapshot_meta, raw_snapshot_meta_schema } from "../utils.js";
 import { ok, err } from "../types.js";
-import { mkdir, readdir, rename, rm } from "node:fs/promises";
+import { mkdir, readdir, rename, rm, stat } from "node:fs/promises";
 import { join, dirname } from "node:path";
 import { create_metadata_client, create_data_client } from "./base.js";
 import { storage_error } from "./errors.js";
@@ -56,6 +56,40 @@ function find_collision(key: string, claimed: ReadonlyMap<string, string>): stri
 type Release = () => void;
 
 const meta_lock = (store_id: string): string => `meta:${store_id}`;
+
+/** `stat` fingerprint of a `_meta.json` file used to validate cache entries. */
+type MetaStamp = { mtime_ms: number; size: number; ino: number };
+
+type MetaCacheEntry = { stamp: MetaStamp; versions: Map<string, SnapshotMeta> };
+
+function same_stamp(a: MetaStamp, b: MetaStamp): boolean {
+	return a.mtime_ms === b.mtime_ms && a.size === b.size && a.ino === b.ino;
+}
+
+async function stamp_of(path: string): Promise<MetaStamp | null> {
+	const st = await try_catch_async(
+		() => stat(path),
+		() => null,
+	);
+	return st.ok ? { mtime_ms: st.value.mtimeMs, size: st.value.size, ino: st.value.ino } : null;
+}
+
+/**
+ * Defensive SnapshotMeta copy — fresh `parents`/`tags` arrays and `Date`s so
+ * the cache and its callers can never observe each other's mutations.
+ * Entries stored in the meta cache are frozen (`frozen: true`); values handed
+ * to callers are not, matching the previous fresh-parse-per-call behavior.
+ */
+function copy_meta(meta: SnapshotMeta, frozen: boolean): SnapshotMeta {
+	const copy: SnapshotMeta = {
+		...meta,
+		parents: meta.parents.map((p) => ({ ...p })),
+		created_at: new Date(meta.created_at.getTime()),
+	};
+	if (meta.invoked_at) copy.invoked_at = new Date(meta.invoked_at.getTime());
+	if (meta.tags) copy.tags = [...meta.tags];
+	return frozen ? Object.freeze(copy) : copy;
+}
 
 /**
  * FIFO async mutex keyed by string. `acquire` takes every key in sorted order
@@ -107,6 +141,13 @@ function create_keyed_lock(): (keys: string[]) => Promise<Release> {
  * locking; two processes (or two backend instances) on one directory can
  * still race.
  *
+ * Per-store metadata (`_meta.json`) is cached in memory, validated on every
+ * read against a `stat` stamp (mtimeMs + size + ino). All writes replace the
+ * file by rename, so cross-instance/cross-process writes are detected via the
+ * changed inode and the entry is re-read. Metadata reads return fresh copies,
+ * so mutating a result never corrupts the cache. `_observations.json` is NOT
+ * cached (its read-modify-write adapter mutates the arrays it reads).
+ *
  * Data keys map to files via `/` → `_`, so distinct keys (`a/b`, `a_b`) can
  * alias. This backend refuses, with a `storage_error`, a `data.put` (or
  * `apply_batch` `data_put`) whose file name was already claimed by a different
@@ -133,6 +174,28 @@ export function create_file_backend(config: FileBackendConfig): Backend {
 	const { base_path, on_event } = config;
 	const emit = create_emitter(on_event);
 
+	/**
+	 * Per-store parsed `_meta.json` cache (issue #67: every metadata op used
+	 * to re-read + Zod-parse the whole file, making loops over N versions
+	 * O(N²)). Each read validates the entry against a fresh `stat` stamp
+	 * (mtimeMs + size + ino) of `_meta.json`. All writers — this instance's
+	 * `write_store_meta`, `apply_batch`'s commit renames, and other
+	 * processes/instances — replace the file via rename, so every write
+	 * changes the inode and a matching stamp means the bytes are unchanged.
+	 * Residual gap: a same-size IN-PLACE write (only possible from a writer
+	 * predating this cache) landing within the same mtime tick, or an inode
+	 * number reused for a same-size file within the same mtime tick, would be
+	 * mistaken for an unchanged file.
+	 *
+	 * Cached maps are private to this closure: read paths thaw entries into
+	 * fresh copies (mirroring the old fresh-parse-per-call behavior, so
+	 * callers can mutate results freely), and write paths copy the map before
+	 * mutating. Entries are frozen so accidental aliasing cannot corrupt the
+	 * cache. The cache is per-instance; cross-instance/cross-process
+	 * visibility comes entirely from the stat validation.
+	 */
+	const meta_cache = new Map<string, MetaCacheEntry>();
+
 	function meta_path(store_id: string): string {
 		return join(base_path, store_id, "_meta.json");
 	}
@@ -151,27 +214,49 @@ export function create_file_backend(config: FileBackendConfig): Backend {
 		return join(base_path, "_data", sanitise_data_key(data_key));
 	}
 
+	/**
+	 * Returns the store's parsed metadata map. On a stamp hit this is the
+	 * CACHED map — treat it as read-only and copy (`new Map(...)`) before
+	 * mutating; readers must thaw individual entries with `copy_meta`.
+	 */
 	async function read_store_meta(store_id: string): Promise<Map<string, SnapshotMeta>> {
 		const path = meta_path(store_id);
-		const file = Bun.file(path);
-		if (!(await file.exists())) return new Map();
+		const stamp = await stamp_of(path);
+		const cached = meta_cache.get(store_id);
+		if (cached && stamp && same_stamp(stamp, cached.stamp)) return cached.versions;
 
+		const file = Bun.file(path);
 		const parsed = await try_catch_async(
 			async () => {
+				if (!(await file.exists())) return new Map<string, SnapshotMeta>();
 				const content = await file.text();
 				const entries = z.array(z.tuple([z.string(), raw_snapshot_meta_schema])).parse(JSON.parse(content));
-				return new Map(entries.map(([key, raw]) => [key, parse_snapshot_meta(raw)]));
+				return new Map(entries.map(([key, raw]) => [key, Object.freeze(parse_snapshot_meta(raw))]));
 			},
 			() => null,
 		);
-		return parsed.ok ? parsed.value : new Map();
+		// Parse failures are not cached (a later rewrite of the file must be
+		// seen); a missing file just drops any stale entry.
+		if (!parsed.ok || !stamp) {
+			meta_cache.delete(store_id);
+			return parsed.ok ? parsed.value : new Map();
+		}
+		meta_cache.set(store_id, { stamp, versions: parsed.value });
+		return parsed.value;
 	}
 
 	async function write_store_meta(store_id: string, meta_map: Map<string, SnapshotMeta>): Promise<void> {
 		const path = meta_path(store_id);
 		await mkdir(dirname(path), { recursive: true });
-		const entries = Array.from(meta_map.entries());
-		await Bun.write(path, JSON.stringify(entries));
+		const tmp = `${path}.${crypto.randomUUID()}.tmp`;
+		await Bun.write(tmp, JSON.stringify(Array.from(meta_map.entries())));
+		// Stamp the staged file BEFORE the rename so the stamp describes the
+		// exact inode about to live at `path`; a rename by another writer
+		// afterwards changes the inode and the cache re-reads on mismatch.
+		const stamp = await stamp_of(tmp);
+		await rename(tmp, path);
+		if (stamp) meta_cache.set(store_id, { stamp, versions: meta_map });
+		else meta_cache.delete(store_id);
 	}
 
 	async function* list_all_stores(): AsyncIterable<string> {
@@ -192,19 +277,20 @@ export function create_file_backend(config: FileBackendConfig): Backend {
 	const metadata_storage: MetadataStorage = {
 		async get(store_id, version) {
 			const store_meta = await read_store_meta(store_id);
-			return store_meta.get(version) ?? null;
+			const meta = store_meta.get(version);
+			return meta ? copy_meta(meta, false) : null;
 		},
 
 		put: (meta) =>
 			locked([meta_lock(meta.store_id)], async () => {
-				const store_meta = await read_store_meta(meta.store_id);
-				store_meta.set(meta.version, meta);
+				const store_meta = new Map(await read_store_meta(meta.store_id));
+				store_meta.set(meta.version, copy_meta(meta, true));
 				await write_store_meta(meta.store_id, store_meta);
 			}),
 
 		delete: (store_id, version) =>
 			locked([meta_lock(store_id)], async () => {
-				const store_meta = await read_store_meta(store_id);
+				const store_meta = new Map(await read_store_meta(store_id));
 				store_meta.delete(version);
 				await write_store_meta(store_id, store_meta);
 			}),
@@ -213,13 +299,13 @@ export function create_file_backend(config: FileBackendConfig): Backend {
 			if (store_id) {
 				const store_meta = await read_store_meta(store_id);
 				for (const meta of store_meta.values()) {
-					yield meta;
+					yield copy_meta(meta, false);
 				}
 			} else {
 				for await (const sid of list_all_stores()) {
 					const store_meta = await read_store_meta(sid);
 					for (const meta of store_meta.values()) {
-						yield meta;
+						yield copy_meta(meta, false);
 					}
 				}
 			}
@@ -229,7 +315,7 @@ export function create_file_backend(config: FileBackendConfig): Backend {
 			const store_meta = await read_store_meta(store_id);
 			for (const meta of store_meta.values()) {
 				if (meta.content_hash === content_hash) {
-					return meta;
+					return copy_meta(meta, false);
 				}
 			}
 			return null;
@@ -384,10 +470,17 @@ export function create_file_backend(config: FileBackendConfig): Backend {
 					return [];
 			}
 		});
-		return locked(keys, () => apply_batch_locked(ops));
+		const meta_store_ids = [
+			...new Set(
+				ops.flatMap((op) =>
+					op.type === "meta_put" ? [op.meta.store_id] : op.type === "meta_delete" ? [op.store_id] : [],
+				),
+			),
+		];
+		return locked(keys, () => apply_batch_locked(ops, meta_store_ids));
 	}
 
-	async function apply_batch_locked(ops: BatchOp[]): Promise<Result<void, CorpusError>> {
+	async function apply_batch_locked(ops: BatchOp[], meta_store_ids: string[]): Promise<Result<void, CorpusError>> {
 		const tx_id = crypto.randomUUID();
 		const tx_dir = join(base_path, `${TX_DIR_PREFIX}${tx_id}`);
 		const staged_meta_dir = join(tx_dir, "meta");
@@ -455,15 +548,21 @@ export function create_file_backend(config: FileBackendConfig): Backend {
 
 			// Pass 2: build merged meta maps per affected store and stage them.
 			const meta_writes: { staged: string; live: string }[] = [];
+			const merged_by_store = new Map<string, Map<string, SnapshotMeta>>();
+			const staged_stamps = new Map<string, MetaStamp | null>();
 			for (const [store_id, bucket] of meta_changes) {
 				const live = meta_path(store_id);
 				const staged = join(staged_meta_dir, `${store_id}.json`);
-				const merged = await read_store_meta(store_id);
-				for (const meta of bucket.puts) merged.set(meta.version, meta);
+				const merged = new Map(await read_store_meta(store_id));
+				for (const meta of bucket.puts) merged.set(meta.version, copy_meta(meta, true));
 				for (const version of bucket.deletes) merged.delete(version);
 				await mkdir(dirname(staged), { recursive: true });
 				await Bun.write(staged, JSON.stringify(Array.from(merged.entries())));
+				// Stamp the staged file's inode now (see write_store_meta) so the
+				// cache can adopt the merged map once this rename lands.
+				staged_stamps.set(store_id, await stamp_of(staged));
 				meta_writes.push({ staged, live });
+				merged_by_store.set(store_id, merged);
 			}
 
 			// Pass 3: build merged observations array if touched, stage it.
@@ -509,6 +608,9 @@ export function create_file_backend(config: FileBackendConfig): Backend {
 					await rename(staged, live);
 					committed++;
 				} catch (cause) {
+					// Don't guess which stores landed — drop their cache entries;
+					// the next read re-parses whatever is on disk.
+					for (const store_id of meta_store_ids) meta_cache.delete(store_id);
 					return err({
 						kind: "partial_commit",
 						ops_completed: committed,
@@ -521,14 +623,26 @@ export function create_file_backend(config: FileBackendConfig): Backend {
 				}
 			}
 
-			// All renames succeeded — clean up the now-empty staging tree.
+			// All renames succeeded — refresh the affected stores' cache entries
+			// with the maps just committed, stamped from their staged inodes.
+			for (const [store_id, merged] of merged_by_store) {
+				const stamp = staged_stamps.get(store_id);
+				if (stamp) meta_cache.set(store_id, { stamp, versions: merged });
+				else meta_cache.delete(store_id);
+			}
+
+			// Clean up the now-empty staging tree.
 			await rm(tx_dir, { recursive: true, force: true });
 			return ok(undefined);
 		} catch (cause) {
 			// Staging-phase failure: nothing was visible to readers, so this
 			// is a clean abort. Nuke the staging dir. If the cleanup itself
 			// fails, surface it as an error event but return the ORIGINAL
-			// transaction error — the cleanup failure must not mask it.
+			// transaction error — the cleanup failure must not mask it. The
+			// cache is invalidated for the affected stores (a failure after
+			// the rename loop, e.g. staging-dir cleanup, must not leave
+			// entries that predate the committed renames).
+			for (const store_id of meta_store_ids) meta_cache.delete(store_id);
 			await rm(tx_dir, { recursive: true, force: true }).catch((cleanup_cause: unknown) => {
 				emit({ type: "error", error: storage_error("apply_batch.cleanup")(cleanup_cause) });
 			});
