@@ -4,9 +4,10 @@ import fc from "fast-check";
 import { failure, lookup_failure, list_registered_variants } from "../../testing/failure.js";
 import { __reset_registry_for_tests } from "../../testing/registry.js";
 import { compose } from "../../testing/compose.js";
-import type { ArbBrand } from "../../testing/types";
-import type { CorpusError } from "../../types";
+import type { ArbBrand } from "../../testing/types.js";
+import type { CorpusError } from "../../types.js";
 import { CORPUS_ERROR_BRAND, register } from "../../testing/register.js";
+import { BUNDLE_REJECT_REASONS } from "../../types.js";
 
 type DemoError = { kind: "boom"; reason: string } | { kind: "splat"; level: number };
 
@@ -25,6 +26,8 @@ const ALL_CORPUS_ERROR_VARIANTS: readonly CorpusError["kind"][] = [
 	"transaction_aborted",
 	"partial_commit",
 	"concurrent_modification",
+	"bundle_rejected",
+	"bundle_not_found",
 ];
 
 const is_hash = (s: string): boolean => /^[a-f0-9]{64}$/.test(s);
@@ -45,6 +48,12 @@ const shape_checks: { [K in CorpusError["kind"]]: (e: Extract<CorpusError, { kin
 		["returned_err", "threw", "apply_batch_failed"].includes(e.reason) &&
 		(e.cause === undefined || e.cause instanceof Error),
 	partial_commit: (e) => e.cause instanceof Error && e.ops_failed >= 1 && e.ops_completed >= 0,
+	bundle_rejected: (e) =>
+		BUNDLE_REJECT_REASONS.includes(e.reason) &&
+		e.message.length > 0 &&
+		(e.store_id === undefined || e.store_id.length > 0) &&
+		(e.version === undefined || e.version.length > 0),
+	bundle_not_found: (e) => e.ref.length > 0,
 };
 
 // The mapped type guarantees each check matches its own kind; the cast only
@@ -135,10 +144,10 @@ describe("testing/failure module", () => {
 			register();
 		});
 
-		test("list_registered_variants returns all 12 CorpusError variants", () => {
+		test("list_registered_variants returns all 14 CorpusError variants", () => {
 			const variants = list_registered_variants(CORPUS_ERROR_BRAND);
 			expect([...variants].toSorted()).toEqual([...ALL_CORPUS_ERROR_VARIANTS].toSorted());
-			expect(variants.length).toBe(12);
+			expect(variants.length).toBe(14);
 		});
 
 		test("every kind's generator yields its own kind and a well-formed shape", async () => {
@@ -168,6 +177,8 @@ describe("testing/failure module", () => {
 				transaction_aborted: true,
 				partial_commit: true,
 				concurrent_modification: true,
+				bundle_rejected: true,
+				bundle_not_found: true,
 			};
 			expect(Object.keys(exhaustive).toSorted()).toEqual([...ALL_CORPUS_ERROR_VARIANTS].toSorted());
 		});

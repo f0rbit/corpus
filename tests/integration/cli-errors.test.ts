@@ -852,6 +852,20 @@ describe("cli/output.ts", () => {
 			error: { kind: "concurrent_modification", store_id: "s", version: "v1" },
 			message: "Concurrent modification detected in version v1 of store s",
 		},
+		bundle_rejected: {
+			error: {
+				kind: "bundle_rejected",
+				reason: "digest_mismatch",
+				message: "blob digest differs",
+				store_id: "s",
+				version: "v1",
+			},
+			message: "Bundle rejected (digest_mismatch) in store s at version v1: blob digest differs",
+		},
+		bundle_not_found: {
+			error: { kind: "bundle_not_found", ref: "b1" },
+			message: "Bundle b1 not found",
+		},
 	};
 
 	for (const [kind, { error, message }] of Object.entries(expected)) {

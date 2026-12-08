@@ -181,6 +181,7 @@ const write_workspace = async (dir: string, by_file: Map<string, Snippet>): Prom
 			];
 			const types_zero = [
 				"CorpusError",
+				"BundleRejectReason",
 				"SnapshotMeta",
 				"DataHandle",
 				"MetadataClient",

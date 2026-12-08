@@ -58,6 +58,7 @@ export type {
 	CorpusBuilderWithBackend,
 	Corpus,
 	CorpusError,
+	BundleRejectReason,
 	Result,
 	CorpusEvent,
 	EventHandler,
@@ -68,7 +69,7 @@ export type {
 	VersionSetRef,
 } from "./types.js";
 
-export { ok, err, define_store } from "./types.js";
+export { ok, err, define_store, BUNDLE_REJECT_REASONS } from "./types.js";
 
 export {
 	match,

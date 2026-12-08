@@ -32,12 +32,13 @@ export type {
 	CorpusBuilderWithBackend,
 	Corpus,
 	CorpusError,
+	BundleRejectReason,
 	Result,
 	CorpusEvent,
 	EventHandler,
 } from "./types.js";
 
-export { ok, err, define_store } from "./types.js";
+export { ok, err, define_store, BUNDLE_REJECT_REASONS } from "./types.js";
 
 export { with_error_tracking, collect_listing, type ErrorTracker } from "./listing.js";
 

@@ -140,6 +140,8 @@ describe("property: corpus error paths (store.get, memory backend)", () => {
 				transaction_aborted: cannot_surface("transaction_aborted"),
 				partial_commit: cannot_surface("partial_commit"),
 				concurrent_modification: cannot_surface("concurrent_modification"),
+				bundle_rejected: cannot_surface("bundle_rejected"),
+				bundle_not_found: cannot_surface("bundle_not_found"),
 			},
 			only: ["not_found", "decode_error", "hash_mismatch"],
 			numRuns: 200,

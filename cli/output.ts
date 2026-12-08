@@ -282,6 +282,10 @@ function describe_error(err: CorpusError): string {
 			return `Partial commit (${String(err.ops_completed)} succeeded, ${String(err.ops_failed)} failed): ${with_cause(err.cause)}`;
 		case "concurrent_modification":
 			return `Concurrent modification detected in version ${err.version} of store ${err.store_id}`;
+		case "bundle_rejected":
+			return `Bundle rejected (${err.reason})${err.store_id ? ` in store ${err.store_id}` : ""}${err.version ? ` at version ${err.version}` : ""}: ${err.message}`;
+		case "bundle_not_found":
+			return `Bundle ${err.ref} not found`;
 	}
 }
 

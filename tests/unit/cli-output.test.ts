@@ -272,6 +272,40 @@ describe("cli output", () => {
 
 			expect(stderr.join("")).toBe('error: store "nope" not found (no versions)\n');
 		});
+
+		it("bundle errors render reason, optional store/version context and ref", () => {
+			const { stderr, opts } = capture_sinks();
+			const output = create_console_output(base_opts(opts));
+
+			output.error({
+				kind: "bundle_rejected",
+				reason: "digest_mismatch",
+				message: "blob digest differs from manifest",
+				store_id: "s",
+				version: "v1",
+			});
+			output.error({ kind: "bundle_rejected", reason: "manifest_missing", message: "no manifest" });
+			output.error({ kind: "bundle_not_found", ref: "b-1" });
+
+			expect(stderr.join("")).toBe(
+				"error: Bundle rejected (digest_mismatch) in store s at version v1: blob digest differs from manifest\n" +
+					"error: Bundle rejected (manifest_missing): no manifest\n" +
+					"error: Bundle b-1 not found\n",
+			);
+		});
+
+		it("json-mode bundle errors are prefix-free documents", () => {
+			const { stdout, stderr, opts } = capture_sinks();
+			const output = create_console_output(base_opts({ json: true, ...opts }));
+
+			output.error({ kind: "bundle_not_found", ref: "b-1" });
+
+			expect(stderr).toEqual([]);
+			expect(stdout.length).toBe(1);
+			expect(stdout[0]).toBe(
+				`${JSON.stringify({ error: { kind: "bundle_not_found", message: "Bundle b-1 not found" } }, null, 2)}\n`,
+			);
+		});
 	});
 
 	describe("create_console_output — spinner enable matrix", () => {
