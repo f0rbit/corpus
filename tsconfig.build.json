@@ -31,6 +31,8 @@
 		"concurrency.ts",
 		"version-set.ts",
 		"pipeline-template.ts",
+		"canonical-json.ts",
+		"meta-json.ts",
 		"backend/*.ts",
 		"codecs/*.ts",
 		"observations/*.ts",

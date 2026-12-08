@@ -5,7 +5,7 @@ import { ok, err } from "../../types.js";
 import { resolve_backend } from "../resolve-backend.js";
 import { sniff_wrangler } from "../wrangler.js";
 import { load_cli_config } from "../load-config.js";
-import { serialize_meta } from "../meta.js";
+import { serialize_meta } from "../../meta-json.js";
 import { resolve_meta } from "../lookup.js";
 
 export const show_command: Command = {
