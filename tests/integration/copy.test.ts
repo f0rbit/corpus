@@ -12,14 +12,19 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { z } from "zod";
 import { copy, type CopyProgressEvent } from "../../copy.js";
+import { canonical_json } from "../../canonical-json.js";
 import { create_file_backend } from "../../backend/file.js";
+import { create_layered_backend } from "../../backend/layered.js";
 import { create_memory_backend } from "../../backend/memory.js";
 import { create_remote_backend } from "../../backend/remote.js";
 import { corpus_snapshots } from "../../schema.js";
 import { create_fake_d1_http, type FakeD1HttpServer } from "../fakes/d1-http.js";
 import { create_fake_s3, type FakeS3Server } from "../fakes/s3.js";
 import { err, type Backend, type MetadataClient, type SnapshotMeta } from "../../types.js";
+import { define_observation_type } from "../../observations/index.js";
+import { observation_to_row } from "../../observations/storage.js";
 import { make_tmp_dir, remove_tmp_dir } from "../support/tmp.js";
 
 function make_meta(
@@ -57,6 +62,53 @@ async function bytes_at(backend: Backend, data_key: string): Promise<Uint8Array>
 function per_version_dest(backend: Backend): Backend {
 	return { ...backend, apply_batch: undefined };
 }
+
+const enc = (text: string): Uint8Array => new TextEncoder().encode(text);
+
+const note_type = define_observation_type("note", z.object({ text: z.string() }));
+
+async function put_observation(
+	backend: Backend,
+	id: string,
+	store_id: string,
+	version: string,
+	text: string,
+): Promise<void> {
+	if (!backend.observations) throw new Error("seed: backend has no observations client");
+	const put = await backend.observations.put(note_type, {
+		id,
+		source: { store_id, version },
+		content: { text },
+	});
+	if (!put.ok) throw new Error(`seed: observations.put failed (${put.error.kind})`);
+}
+
+async function get_observation(backend: Backend, id: string) {
+	if (!backend.observations) throw new Error("expected an observations client");
+	const got = await backend.observations.get(id);
+	if (!got.ok) throw new Error(`expected observation ${id} (${got.error.kind})`);
+	return got.value;
+}
+
+async function canonical_observations(backend: Backend, store_id: string): Promise<Map<string, string>> {
+	if (!backend.observations) throw new Error("expected an observations client");
+	const rows = new Map<string, string>();
+	for await (const obs of backend.observations.query({ source_store: store_id })) {
+		const canon = canonical_json(observation_to_row(obs));
+		if (!canon.ok) {
+			const message = "message" in canon.error ? (canon.error.message ?? canon.error.kind) : canon.error.kind;
+			throw new Error(`canonical_json failed: ${message}`);
+		}
+		rows.set(obs.id, canon.value);
+	}
+	return rows;
+}
+
+async function observation_ids(backend: Backend, store_id: string): Promise<string[]> {
+	return [...(await canonical_observations(backend, store_id)).keys()].toSorted();
+}
+
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 describe("copy() — integration", () => {
 	let src_dir = "";
@@ -626,6 +678,306 @@ describe("copy() — integration", () => {
 		expect(result.ok).toBe(false);
 		if (result.ok) return;
 		expect(result.error.kind).toBe("invalid_config");
+	});
+
+	describe("observations", () => {
+		it("memory dest — rows verbatim (id + created_at preserved), second copy skips all", async () => {
+			const source = create_memory_backend();
+			await seed(source, make_meta({ store_id: "docs", version: "v1", data_key: "docs/hash-v1" }), enc("hello-a"));
+			await seed(source, make_meta({ store_id: "docs", version: "v2", data_key: "docs/hash-v2" }), enc("hello-b"));
+			await put_observation(source, "obs_o0", "docs", "v1", "first");
+			await put_observation(source, "obs_o1", "docs", "v2", "second");
+
+			const dest = create_memory_backend();
+			const events: CopyProgressEvent[] = [];
+			const first = await copy(source, dest, { observations: true, on_progress: (e) => events.push(e) });
+			expect(first.ok).toBe(true);
+			if (!first.ok) return;
+
+			expect(first.value).toEqual({
+				stores: ["docs"],
+				versions_copied: 2,
+				versions_skipped: 0,
+				data_objects_copied: 2,
+				data_objects_skipped: 0,
+				bytes_copied: enc("hello-a").byteLength + enc("hello-b").byteLength,
+				dry_run: false,
+				observations: { copied: 2, skipped: 0 },
+			});
+			const store_done = events.find((e) => e.type === "store_done");
+			expect(store_done).toEqual({
+				type: "store_done",
+				store_id: "docs",
+				versions_copied: 2,
+				versions_skipped: 0,
+				observations: { copied: 2, skipped: 0 },
+			});
+
+			// Verbatim: canonical rows (id, created_at, content, source pointer,
+			// entity_key, …) identical source → dest, and created_at equal as a
+			// Date per id (the put would have re-stamped it).
+			const source_rows = await canonical_observations(source, "docs");
+			expect(await canonical_observations(dest, "docs")).toEqual(source_rows);
+			expect((await get_observation(dest, "obs_o0")).created_at.getTime()).toBe(
+				(await get_observation(source, "obs_o0")).created_at.getTime(),
+			);
+
+			const second = await copy(source, dest, { observations: true });
+			expect(second.ok).toBe(true);
+			if (!second.ok) return;
+			expect(second.value.versions_copied).toBe(0);
+			expect(second.value.observations).toEqual({ copied: 0, skipped: 2 });
+		});
+
+		it("file dest — rows verbatim, second copy skips all", async () => {
+			const source = create_file_backend({ base_path: src_dir });
+			await seed(source, make_meta({ store_id: "docs", version: "v1", data_key: "docs/hash-v1" }), enc("a"));
+			await put_observation(source, "obs_o0", "docs", "v1", "first");
+			await put_observation(source, "obs_o1", "docs", "v1", "second");
+
+			const dest = create_file_backend({ base_path: dest_dir });
+			const first = await copy(source, dest, { observations: true });
+			expect(first.ok).toBe(true);
+			if (!first.ok) return;
+			expect(first.value.observations).toEqual({ copied: 2, skipped: 0 });
+			expect(await canonical_observations(dest, "docs")).toEqual(await canonical_observations(source, "docs"));
+
+			const second = await copy(source, dest, { observations: true });
+			expect(second.ok).toBe(true);
+			if (!second.ok) return;
+			expect(second.value.observations).toEqual({ copied: 0, skipped: 2 });
+		});
+
+		it("layered dest — rows land in the bottom write layer via apply_batch, cache stays cold", async () => {
+			const source = create_memory_backend();
+			await seed(source, make_meta({ store_id: "docs", version: "v1", data_key: "docs/hash-v1" }), enc("a"));
+			await put_observation(source, "obs_o0", "docs", "v1", "first");
+
+			const persist = create_memory_backend();
+			const cache = create_memory_backend();
+			const dest = create_layered_backend({ read: [persist, cache], write: [persist] });
+
+			const first = await copy(source, dest, { observations: true });
+			expect(first.ok).toBe(true);
+			if (!first.ok) return;
+			expect(first.value.observations).toEqual({ copied: 1, skipped: 0 });
+
+			expect(await canonical_observations(dest, "docs")).toEqual(await canonical_observations(source, "docs"));
+			// Batched observation commits reach only the bottom write layer.
+			expect((await canonical_observations(cache, "docs")).size).toBe(0);
+
+			const second = await copy(source, dest, { observations: true });
+			expect(second.ok).toBe(true);
+			if (!second.ok) return;
+			expect(second.value.observations).toEqual({ copied: 0, skipped: 1 });
+		});
+
+		it("aborts with validation_error naming the id on a content conflict, writing nothing for the store", async () => {
+			const source = create_memory_backend();
+			await seed(source, make_meta({ store_id: "docs", version: "v1", data_key: "docs/hash-v1" }), enc("a"));
+			await put_observation(source, "obs_o0", "docs", "v1", "source-content");
+
+			const dest = create_memory_backend();
+			await seed(dest, make_meta({ store_id: "docs", version: "v1", data_key: "docs/hash-v1" }), enc("a"));
+			await put_observation(dest, "obs_o0", "docs", "v1", "dest-content");
+
+			const result = await copy(source, dest, { observations: true });
+			expect(result.ok).toBe(false);
+			if (result.ok || result.error.kind !== "validation_error") return;
+			expect(result.error.message).toContain("obs_o0");
+
+			// The dest row is untouched and nothing else from the store landed.
+			expect(await observation_ids(dest, "docs")).toEqual(["obs_o0"]);
+			expect((await get_observation(dest, "obs_o0")).content).toEqual({ text: "dest-content" });
+			expect((await dest.metadata.get("docs", "v1")).ok).toBe(true);
+		});
+
+		it("invalid_config before any write when the destination has no apply_batch", async () => {
+			const source = create_memory_backend();
+			await seed(source, make_meta({ store_id: "docs", version: "v1", data_key: "docs/hash-v1" }), enc("a"));
+			await put_observation(source, "obs_o0", "docs", "v1", "first");
+
+			const dest = per_version_dest(create_memory_backend());
+			const result = await copy(source, dest, { observations: true });
+			expect(result.ok).toBe(false);
+			if (result.ok || result.error.kind !== "invalid_config") return;
+			expect(result.error.message).toContain("apply_batch");
+
+			// Checked before any store was touched — dest is completely empty.
+			expect(await collect(dest, "docs")).toHaveLength(0);
+			expect((await canonical_observations(dest, "docs")).size).toBe(0);
+		});
+
+		it("invalid_config when a backend has no observations client", async () => {
+			const source = create_memory_backend();
+			await seed(source, make_meta({ store_id: "docs", version: "v1", data_key: "docs/hash-v1" }), enc("a"));
+			await put_observation(source, "obs_o0", "docs", "v1", "first");
+
+			const dest = create_memory_backend();
+			const source_no_obs: Backend = { ...source, observations: undefined };
+			const source_result = await copy(source_no_obs, dest, { observations: true });
+			expect(source_result.ok).toBe(false);
+			if (!source_result.ok && source_result.error.kind === "invalid_config") {
+				expect(source_result.error.message).toContain("source");
+			}
+
+			const dest_no_obs: Backend = { ...dest, observations: undefined };
+			const dest_result = await copy(source, dest_no_obs, { observations: true });
+			expect(dest_result.ok).toBe(false);
+			if (!dest_result.ok && dest_result.error.kind === "invalid_config") {
+				expect(dest_result.error.message).toContain("destination");
+			}
+
+			// Checked before any store was touched — dest is completely empty.
+			expect(await collect(dest, "docs")).toHaveLength(0);
+			expect((await canonical_observations(dest, "docs")).size).toBe(0);
+		});
+
+		it("tags select the right snapshots and observations (version_filter)", async () => {
+			const source = create_memory_backend();
+			await seed(
+				source,
+				make_meta({ store_id: "docs", version: "v1", data_key: "docs/hash-v1", tags: ["published"] }),
+				enc("a"),
+			);
+			await seed(
+				source,
+				make_meta({ store_id: "docs", version: "v2", data_key: "docs/hash-v2", tags: ["draft"] }),
+				enc("b"),
+			);
+			await put_observation(source, "obs_o0", "docs", "v1", "on-v1");
+			await put_observation(source, "obs_o1", "docs", "v2", "on-v2");
+
+			const dest = create_memory_backend();
+			const result = await copy(source, dest, { observations: true, tags: ["published"] });
+			expect(result.ok).toBe(true);
+			if (!result.ok) return;
+			expect(result.value.versions_copied).toBe(1);
+			expect(result.value.observations).toEqual({ copied: 1, skipped: 0 });
+
+			expect((await collect(dest, "docs")).map((m) => m.version)).toEqual(["v1"]);
+			expect(await observation_ids(dest, "docs")).toEqual(["obs_o0"]);
+		});
+
+		it("after/before select the right snapshots and observations on both paths", async () => {
+			async function run_mode(mode: "batched" | "per-version"): Promise<void> {
+				const source = create_memory_backend();
+				const T0 = new Date(Date.now() - 5000);
+				await seed(
+					source,
+					make_meta({ store_id: "docs", version: "v1", data_key: "docs/hash-v1", created_at: T0 }),
+					enc("a"),
+				);
+				await put_observation(source, "obs_o0", "docs", "v1", "older");
+				const o0 = await get_observation(source, "obs_o0");
+				const C1 = o0.created_at;
+				await sleep(10);
+				const T1 = new Date();
+				await seed(
+					source,
+					make_meta({ store_id: "docs", version: "v2", data_key: "docs/hash-v2", created_at: T1 }),
+					enc("b"),
+				);
+				await sleep(10);
+				await put_observation(source, "obs_o1", "docs", "v2", "newer");
+
+				const mode_opts = mode === "batched" ? {} : { batch: false as const };
+
+				// after: v1 (and its observation) are older than the watermark.
+				const after_dest = create_memory_backend();
+				const after_result = await copy(source, after_dest, { observations: true, after: C1, ...mode_opts });
+				expect(after_result.ok).toBe(true);
+				if (!after_result.ok) return;
+				expect(after_result.value.versions_copied).toBe(1);
+				expect(after_result.value.observations).toEqual({ copied: 1, skipped: 0 });
+				expect((await collect(after_dest, "docs")).map((m) => m.version)).toEqual(["v2"]);
+				expect(await observation_ids(after_dest, "docs")).toEqual(["obs_o1"]);
+
+				// before: v2 (and its observation) are newer than the watermark.
+				const before_dest = create_memory_backend();
+				const before_result = await copy(source, before_dest, { observations: true, before: T1, ...mode_opts });
+				expect(before_result.ok).toBe(true);
+				if (!before_result.ok) return;
+				expect(before_result.value.versions_copied).toBe(1);
+				expect(before_result.value.observations).toEqual({ copied: 1, skipped: 0 });
+				expect((await collect(before_dest, "docs")).map((m) => m.version)).toEqual(["v1"]);
+				expect(await observation_ids(before_dest, "docs")).toEqual(["obs_o0"]);
+			}
+
+			await run_mode("batched");
+			await run_mode("per-version");
+		});
+
+		it("batch: false still copies observations through apply_batch", async () => {
+			const source = create_memory_backend();
+			await seed(source, make_meta({ store_id: "docs", version: "v1", data_key: "docs/hash-v1" }), enc("a"));
+			await put_observation(source, "obs_o0", "docs", "v1", "first");
+			await put_observation(source, "obs_o1", "docs", "v1", "second");
+
+			const dest = create_memory_backend();
+			const result = await copy(source, dest, { batch: false, observations: true });
+			expect(result.ok).toBe(true);
+			if (!result.ok) return;
+			expect(result.value.versions_copied).toBe(1);
+			expect(result.value.observations).toEqual({ copied: 2, skipped: 0 });
+			expect(await canonical_observations(dest, "docs")).toEqual(await canonical_observations(source, "docs"));
+		});
+
+		it("dry_run counts observations without writing", async () => {
+			const source = create_memory_backend();
+			await seed(source, make_meta({ store_id: "docs", version: "v1", data_key: "docs/hash-v1" }), enc("a"));
+			await put_observation(source, "obs_o0", "docs", "v1", "first");
+			await put_observation(source, "obs_o1", "docs", "v1", "second");
+
+			const dest = create_memory_backend();
+			const result = await copy(source, dest, { dry_run: true, observations: true });
+			expect(result.ok).toBe(true);
+			if (!result.ok) return;
+			expect(result.value).toEqual({
+				stores: ["docs"],
+				versions_copied: 1,
+				versions_skipped: 0,
+				data_objects_copied: 0,
+				data_objects_skipped: 0,
+				bytes_copied: 0,
+				dry_run: true,
+				observations: { copied: 2, skipped: 0 },
+			});
+			expect(await collect(dest, "docs")).toHaveLength(0);
+			expect((await canonical_observations(dest, "docs")).size).toBe(0);
+		});
+
+		it("observations unset — summary and store_done carry no observations key", async () => {
+			const source = create_memory_backend();
+			await seed(source, make_meta({ store_id: "docs", version: "v1", data_key: "docs/hash-v1" }), enc("a"));
+			await put_observation(source, "obs_o0", "docs", "v1", "first");
+
+			const dest = create_memory_backend();
+			const events: CopyProgressEvent[] = [];
+			const result = await copy(source, dest, { on_progress: (e) => events.push(e) });
+			expect(result.ok).toBe(true);
+			if (!result.ok) return;
+
+			// Exact shape: `observations` is absent (not undefined), so callers
+			// spreading the summary (CLI clone --json) see byte-identical output.
+			expect(result.value).toEqual({
+				stores: ["docs"],
+				versions_copied: 1,
+				versions_skipped: 0,
+				data_objects_copied: 1,
+				data_objects_skipped: 0,
+				bytes_copied: enc("a").byteLength,
+				dry_run: false,
+			});
+			const store_done = events.find((e) => e.type === "store_done");
+			expect(store_done).toEqual({
+				type: "store_done",
+				store_id: "docs",
+				versions_copied: 1,
+				versions_skipped: 0,
+			});
+			expect(await observation_ids(dest, "docs")).toEqual([]);
+		});
 	});
 
 	describe("remote-fake → file", () => {

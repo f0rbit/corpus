@@ -95,6 +95,37 @@ export function row_to_meta(row: ObservationRow): ObservationMeta {
 }
 
 /**
+ * Convert an Observation to its storage row shape — the inverse of
+ * `row_to_observation`, mirroring `create_observation_row`'s field mapping.
+ * Optional fields become `null` columns; content is re-serialised with
+ * `JSON.stringify`. Used by `copy()` to build verbatim `observation_put`
+ * batch ops from observations read back through the client.
+ *
+ * Domain note: `row_to_observation` drops an empty-string `source_path` /
+ * `entity_key` (falsy conditional spread), so the exact inverse holds only
+ * for rows that never carried `""` there — the canonical case, since rows
+ * are written either from `create_observation_row` (`path ?? null`) or from
+ * this function.
+ */
+export function observation_to_row(obs: Observation): ObservationRow {
+	return {
+		id: obs.id,
+		type: obs.type,
+		source_store_id: obs.source.store_id,
+		source_version: obs.source.version,
+		source_path: obs.source.path ?? null,
+		source_span_start: obs.source.span?.start.toString() ?? null,
+		source_span_end: obs.source.span?.end.toString() ?? null,
+		content: JSON.stringify(obs.content),
+		confidence: obs.confidence ?? null,
+		observed_at: obs.observed_at?.toISOString() ?? null,
+		created_at: obs.created_at.toISOString(),
+		derived_from: obs.derived_from ? JSON.stringify(obs.derived_from) : null,
+		entity_key: obs.entity_key ?? null,
+	};
+}
+
+/**
  * Create an ObservationRow from put options.
  */
 export function create_observation_row(

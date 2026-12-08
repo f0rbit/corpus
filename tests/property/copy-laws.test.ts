@@ -24,12 +24,27 @@
  * plain `fc.*` (record/array/constantFrom/option/date/uniqueArray), so
  * fast-check's default shrinker applies cleanly — no `testing.compose`
  * involved, so none of the `fc.gen()` non-terminating-shrink hazard.
+ *
+ * Observations ride the same generated specs: each snapshot may carry one
+ * observation (caller-supplied id `obs_o0`..`obs_o11` from the per-run pool,
+ * one per spec index, so ids are unique by construction), copied with
+ * `observations: true`. Idempotency, fidelity and path parity are asserted
+ * over canonical observation rows (via `observation_to_row` +
+ * `canonical_json`), not just snapshot metas. Observation puts go through
+ * the observations client with caller ids — `observations.put` stamps
+ * `created_at` at put time, which is fine here because BOTH sides are
+ * seeded through the same path and `copy()` must reproduce the rows
+ * verbatim regardless.
  */
 
 import { describe, test } from "bun:test";
 import fc from "fast-check";
+import { z } from "zod";
 import { copy } from "../../copy.js";
+import { canonical_json } from "../../canonical-json.js";
 import { create_memory_backend } from "../../backend/memory.js";
+import { define_observation_type } from "../../observations/index.js";
+import { observation_to_row } from "../../observations/storage.js";
 import type { Backend, SnapshotMeta } from "../../types.js";
 
 const STORE_IDS = ["alpha", "beta"] as const;
@@ -40,6 +55,8 @@ const CONTENTS = [
 	{ hash: "hash-beta", bytes: new TextEncoder().encode("content-beta") },
 	{ hash: "hash-gamma", bytes: new TextEncoder().encode("content-gamma") },
 ] as const;
+
+const note_type = define_observation_type("note", z.object({ text: z.string(), idx: z.number() }));
 
 const date_arb = fc.date({
 	min: new Date("2000-01-01T00:00:00.000Z"),
@@ -55,6 +72,7 @@ type Spec = {
 	created_at: Date;
 	invoked_at: Date | undefined;
 	tags: string[] | undefined;
+	with_obs: boolean;
 };
 
 const spec_arb: fc.Arbitrary<Spec> = fc.record({
@@ -67,6 +85,7 @@ const spec_arb: fc.Arbitrary<Spec> = fc.record({
 	created_at: date_arb,
 	invoked_at: fc.option(date_arb, { nil: undefined }),
 	tags: fc.option(fc.array(fc.constantFrom("draft", "reviewed", "hot"), { maxLength: 3 }), { nil: undefined }),
+	with_obs: fc.boolean(),
 });
 
 const specs_arb = fc.uniqueArray(spec_arb, {
@@ -104,8 +123,9 @@ const norm_meta = (m: SnapshotMeta): NormMeta => ({
 const canonical = (metas: SnapshotMeta[]): NormMeta[] =>
 	metas.map(norm_meta).toSorted((a, b) => (a.version < b.version ? -1 : a.version > b.version ? 1 : 0));
 
-async function seed(backend: Backend, specs: readonly Spec[]): Promise<void> {
-	for (const spec of specs) {
+async function seed(backend: Backend, specs: readonly Spec[]): Promise<number> {
+	let observations = 0;
+	for (const [index, spec] of specs.entries()) {
 		const content = CONTENTS[spec.content_idx];
 		const data_key = `${spec.store_id}/${content.hash}`;
 		const meta: SnapshotMeta = {
@@ -124,7 +144,39 @@ async function seed(backend: Backend, specs: readonly Spec[]): Promise<void> {
 		if (!data_put.ok) throw new Error(`seed: data.put failed (${data_put.error.kind})`);
 		const meta_put = await backend.metadata.put(meta);
 		if (!meta_put.ok) throw new Error(`seed: metadata.put failed (${meta_put.error.kind})`);
+
+		if (spec.with_obs) {
+			// Caller-supplied ids from a fixed pool; uniqueArray guarantees the
+			// (store_id, version) pairs — and therefore the indices — are unique.
+			if (!backend.observations) throw new Error("seed: backend has no observations client");
+			const put = await backend.observations.put(note_type, {
+				id: `obs_o${String(index)}`,
+				source: { store_id: spec.store_id, version: spec.version },
+				content: { text: `obs-${spec.store_id}-${spec.version}`, idx: index },
+			});
+			if (!put.ok) throw new Error(`seed: observations.put failed (${put.error.kind})`);
+			observations++;
+		}
 	}
+	return observations;
+}
+
+/**
+ * Canonical observation rows per store, sorted by id — the fidelity oracle
+ * for the observation pass (see the integration suite for per-field asserts).
+ */
+async function canonical_observations(backend: Backend, store_id: string): Promise<Array<[string, string]>> {
+	if (!backend.observations) throw new Error("expected an observations client");
+	const rows: Array<[string, string]> = [];
+	for await (const obs of backend.observations.query({ source_store: store_id })) {
+		const canon = canonical_json(observation_to_row(obs));
+		if (!canon.ok) {
+			const message = "message" in canon.error ? (canon.error.message ?? canon.error.kind) : canon.error.kind;
+			throw new Error(`canonical_json failed: ${message}`);
+		}
+		rows.push([obs.id, canon.value]);
+	}
+	return rows.toSorted((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
 }
 
 async function collect(backend: Backend, store_id: string): Promise<SnapshotMeta[]> {
@@ -138,17 +190,29 @@ describe("property: copy() — memory to memory", () => {
 		await fc.assert(
 			fc.asyncProperty(specs_arb, async (specs) => {
 				const source = create_memory_backend();
-				await seed(source, specs);
+				const observation_total = await seed(source, specs);
 				const dest = create_memory_backend();
 
-				const first = await copy(source, dest);
+				const first = await copy(source, dest, { observations: true });
 				if (!first.ok) throw new Error(`copy() failed: ${first.error.kind}`);
+				if (!first.value.observations) throw new Error("first copy() summary has no observations field");
+				if (first.value.observations.copied !== observation_total || first.value.observations.skipped !== 0) {
+					throw new Error(
+						`first copy() observation counts ${JSON.stringify(first.value.observations)} != { copied: ${String(observation_total)}, skipped: 0 }`,
+					);
+				}
 
-				const second = await copy(source, dest);
+				const second = await copy(source, dest, { observations: true });
 				if (!second.ok) throw new Error(`second copy() failed: ${second.error.kind}`);
 				if (second.value.versions_copied !== 0 || second.value.data_objects_copied !== 0) {
 					throw new Error(
 						`copy() not idempotent: second run reported versions_copied=${String(second.value.versions_copied)}, data_objects_copied=${String(second.value.data_objects_copied)}`,
+					);
+				}
+				if (!second.value.observations) throw new Error("second copy() summary has no observations field");
+				if (second.value.observations.copied !== 0 || second.value.observations.skipped !== observation_total) {
+					throw new Error(
+						`copy() observations not idempotent: second run reported ${JSON.stringify(second.value.observations)} != { copied: 0, skipped: ${String(observation_total)} }`,
 					);
 				}
 
@@ -159,6 +223,13 @@ describe("property: copy() — memory to memory", () => {
 					if (!Bun.deepEquals(source_metas, dest_metas)) {
 						throw new Error(
 							`dest listing for store "${store_id}" diverges from source:\n  source: ${JSON.stringify(source_metas)}\n  dest:   ${JSON.stringify(dest_metas)}`,
+						);
+					}
+					const source_rows = await canonical_observations(source, store_id);
+					const dest_rows = await canonical_observations(dest, store_id);
+					if (!Bun.deepEquals(source_rows, dest_rows)) {
+						throw new Error(
+							`dest observation rows for store "${store_id}" diverge from source:\n  source: ${JSON.stringify(source_rows)}\n  dest:   ${JSON.stringify(dest_rows)}`,
 						);
 					}
 				}
@@ -174,13 +245,14 @@ describe("property: copy() — memory to memory", () => {
 				await seed(source, specs);
 
 				// batch_size 1 forces one apply_batch chunk per version, so chunk
-				// boundaries are exercised even for short histories.
+				// boundaries are exercised even for short histories. The
+				// per-version arm keeps apply_batch (observations commit through
+				// it) and forces the per-version snapshot path with batch: false.
 				const batched_dest = create_memory_backend();
 				const per_dest = create_memory_backend();
-				const per_version_dest: Backend = { ...per_dest, apply_batch: undefined };
 
-				const batched = await copy(source, batched_dest, { batch_size: 1 });
-				const per_version = await copy(source, per_version_dest);
+				const batched = await copy(source, batched_dest, { batch_size: 1, observations: true });
+				const per_version = await copy(source, per_dest, { batch: false, observations: true });
 				if (!batched.ok || !per_version.ok) {
 					throw new Error(
 						`copy() failed: batched=${batched.ok ? "ok" : batched.error.kind} per_version=${per_version.ok ? "ok" : per_version.error.kind}`,
@@ -194,10 +266,17 @@ describe("property: copy() — memory to memory", () => {
 
 				for (const store_id of STORE_IDS) {
 					const batched_metas = canonical(await collect(batched_dest, store_id));
-					const per_metas = canonical(await collect(per_version_dest, store_id));
+					const per_metas = canonical(await collect(per_dest, store_id));
 					if (!Bun.deepEquals(batched_metas, per_metas)) {
 						throw new Error(
 							`dest listing for store "${store_id}" diverges between paths:\n  batched:     ${JSON.stringify(batched_metas)}\n  per_version: ${JSON.stringify(per_metas)}`,
+						);
+					}
+					const batched_rows = await canonical_observations(batched_dest, store_id);
+					const per_rows = await canonical_observations(per_dest, store_id);
+					if (!Bun.deepEquals(batched_rows, per_rows)) {
+						throw new Error(
+							`dest observation rows for store "${store_id}" diverge between paths:\n  batched:     ${JSON.stringify(batched_rows)}\n  per_version: ${JSON.stringify(per_rows)}`,
 						);
 					}
 				}
