@@ -46,6 +46,7 @@ Returns a `Store<T>` with the following methods:
 |--------|-------------|
 | `put(data, opts?)` | Store a new snapshot |
 | `get(version)` | Get a specific version |
+| `get_by_meta(meta)` | Get a snapshot from metadata the caller already holds (no metadata read) |
 | `get_latest()` | Get the most recent snapshot |
 | `get_meta(version)` | Get metadata only (no data) |
 | `list(opts?)` | List all snapshots |

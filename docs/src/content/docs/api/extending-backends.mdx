@@ -301,6 +301,8 @@ const report_partial = (ops_completed: number, ops_failed: number, cause: Error)
 
 **Leaving `apply_batch` out** is valid. The remote backend does, because D1's HTTP API has no multi-statement transaction. `corpus.transaction()` then applies ops one at a time against `metadata` and `data`. On the first failure it undoes what it can, in reverse order:
 
+Aside from transactions, `copy()` also consumes `apply_batch` when the destination has it: copied metadata commits in atomic chunks of `batch_size` (default 100) instead of one `metadata.put` per version, after all blobs for the chunk have been streamed to `data`. Note that `apply_batch` performs no event emission — a destination's `meta_put`/`data_put` events disappear on the batched path (the `on_progress` stream is unaffected), which is fine: batch commits are bulk replicas, not per-snapshot writes.
+
 - `meta_put` → `metadata.delete`
 - `data_put` → `data.delete` (best-effort; data is content-addressed)
 - `meta_delete` / `observation_delete` can't be undone, so any that already applied turn the result into `partial_commit`

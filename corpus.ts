@@ -231,6 +231,41 @@ export function create_store<T>(backend: Backend, definition: StoreDefinition<st
 		return ok({ meta, handle: build_handle(data_result.value) });
 	}
 
+	// get_by_meta trusts the caller's meta verbatim — the only guard is that
+	// the meta belongs to THIS store (a mismatched meta would otherwise read
+	// another store's data_key silently).
+	async function get_handle_by_meta_impl(
+		meta: SnapshotMeta,
+	): Promise<Result<{ meta: SnapshotMeta; handle: SnapshotHandle<T> }, CorpusError>> {
+		if (meta.store_id !== id) {
+			const error: CorpusError = {
+				kind: "validation_error",
+				cause: new Error(`meta.store_id '${meta.store_id}' does not match store '${id}'`),
+				message: `get_by_meta: meta.store_id '${meta.store_id}' does not match store '${id}'`,
+			};
+			emit({ type: "error", error });
+			return err(error);
+		}
+
+		const data_result = await backend.data.get(meta.data_key);
+		if (!data_result.ok) {
+			emit({ type: "error", error: data_result.error });
+			return data_result;
+		}
+
+		emit({ type: "snapshot_get", store_id: id, version: meta.version, found: true });
+		return ok({ meta, handle: build_handle(data_result.value) });
+	}
+
+	async function get_by_meta_impl(meta: SnapshotMeta): Promise<Result<Snapshot<T>, CorpusError>> {
+		return pipe(get_handle_by_meta_impl(meta))
+			.flat_map(async ({ meta: resolved_meta, handle }) => {
+				const value_result = await handle.value();
+				return value_result.ok ? ok({ meta: resolved_meta, data: value_result.value }) : value_result;
+			})
+			.result();
+	}
+
 	async function put_stream_impl(stream: ReadableStream<T>, opts?: PutOpts): Promise<Result<PutResult, CorpusError>> {
 		if (!codec.encode_stream) {
 			const error: CorpusError = { kind: "invalid_config", message: "codec does not support encode_stream" };
@@ -296,6 +331,8 @@ export function create_store<T>(backend: Backend, definition: StoreDefinition<st
 
 		get_handle: get_handle_impl,
 		get_latest_handle: get_latest_handle_impl,
+		get_by_meta: get_by_meta_impl,
+		get_handle_by_meta: get_handle_by_meta_impl,
 		put_stream: put_stream_impl,
 
 		async get_meta(version: string): Promise<Result<SnapshotMeta, CorpusError>> {

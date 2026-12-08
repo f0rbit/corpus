@@ -432,8 +432,10 @@ export type SchemaLike<T = unknown> = {
  * A typed store for managing versioned data snapshots.
  *
  * Stores provide the main API for reading and writing data:
- * - `put(data, opts?)` - Store a new snapshot, returns metadata with version
+ * - `put(data, opts?)` - Store a snapshot, returns metadata with version
  * - `get(version)` - Retrieve a specific snapshot by version
+ * - `get_by_meta(meta)` - Retrieve a snapshot whose metadata the caller
+ *   already holds (no metadata read — linear list-then-read loops)
  * - `get_latest()` - Get the most recent snapshot
  * - `get_meta(version)` - Get just the metadata (without data)
  * - `list(opts?)` - Iterate over snapshot metadata with filtering
@@ -454,6 +456,20 @@ export type Store<T> = {
 	get_handle: (version: string) => Promise<Result<{ meta: SnapshotMeta; handle: SnapshotHandle<T> }, CorpusError>>;
 	get_latest_handle: (
 		opts?: LatestOpts,
+	) => Promise<Result<{ meta: SnapshotMeta; handle: SnapshotHandle<T> }, CorpusError>>;
+	/**
+	 * Read a snapshot whose `SnapshotMeta` the caller already holds (e.g. from
+	 * a `list()` pass) without re-reading metadata — data is fetched directly
+	 * by `meta.data_key`, so list-then-read loops stay linear. The supplied
+	 * meta is trusted verbatim: a version deleted since the listing still
+	 * resolves if its blob survives (content-addressed), and a missing blob
+	 * surfaces as the backend's data error. A `meta.store_id` that doesn't
+	 * match this store is a `validation_error`, never a cross-store read.
+	 */
+	get_by_meta: (meta: SnapshotMeta) => Promise<Result<Snapshot<T>, CorpusError>>;
+	/** `get_by_meta` for the streaming surface — same contract, lazy handle. */
+	get_handle_by_meta: (
+		meta: SnapshotMeta,
 	) => Promise<Result<{ meta: SnapshotMeta; handle: SnapshotHandle<T> }, CorpusError>>;
 	get_meta: (version: string) => Promise<Result<SnapshotMeta, CorpusError>>;
 	list: (opts?: ListOpts) => AsyncIterable<SnapshotMeta>;
