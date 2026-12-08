@@ -262,6 +262,8 @@ if (!ids.ok) {
 
 Passing `undefined` as the tracker collects the iterable as-is. The same tracker is how you detect a failed source listing after `copy()`: check `tracker.errors`.
 
+Destination listings are handled inside `copy()` itself: when the destination has `apply_batch` (every built-in backend except `remote`), the copy reads the destination's version listing once per store and detects a listing that failed while looking empty by probing one version through the error-channelled `metadata.get` — it aborts the store instead of silently re-copying everything. A partially-truncated listing is undetectable and degrades to idempotent re-copies of the versions it hid. Set `batch: false` to force the per-version path, which never lists the destination (presence is checked per version through `metadata.get`).
+
 ## See Also
 
 - [Backend Types](/corpus/api/backends/types) — Full CorpusEvent and EventHandler definitions

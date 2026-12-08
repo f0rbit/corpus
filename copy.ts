@@ -15,7 +15,34 @@
  *
  * `SnapshotMeta` is copied verbatim — version, timestamps, content_hash,
  * data_key, parents, and tags are untouched. A clone is a replica, not a
- * re-ingest. One consequence: a custom `data_key_fn` layout lands at the
+ * re-ingest.
+ *
+ * When the destination has `apply_batch` (all built-in backends except
+ * `remote`), the per-store metadata commit is batched: the destination's
+ * version listing is read ONCE per store (instead of one `metadata.get` per
+ * version), missing versions' data blobs stream over exactly as in the
+ * per-version path (singleflight, `exists` skip, `concurrency` bound), and
+ * the metadata rows commit through `dest.apply_batch` in chunks of
+ * `batch_size` (default 100). Every blob is transferred before the first
+ * chunk commits, so the data-before-metadata invariant holds and an
+ * interrupted copy still leaves no dangling metadata. Built-in backends
+ * surface no per-op events from `apply_batch`, so the destination's own
+ * `meta_put`/`data_put` event stream is thinner in batch mode; the
+ * `on_progress` stream is unchanged apart from ordering (within a store,
+ * `version_skipped` events are emitted before `version_copied`). On a
+ * layered destination, batched commits reach only the bottom write layer
+ * (same as `corpus.transaction()` commits) — cache layers stay cold and fill
+ * lazily on later reads; pass `batch: false` to keep the per-version path,
+ * whose `metadata.put` fan-out populates every write layer immediately.
+ *
+ * Like a failed SOURCE listing, a failed destination `metadata.list` ends the
+ * iterator silently (the listing signature has no error channel). The batched
+ * path probes one version through the error-channelled `metadata.get` when
+ * the destination looks empty while the source has versions, and aborts the
+ * store if the listing provably lied; a partially-truncated listing is
+ * undetectable and degrades to idempotent re-copies of what it hid.
+ *
+ * One consequence: a custom `data_key_fn` layout lands at the
  * destination with the SOURCE's keys, which is where the file backend's
  * `/` → `_` file-name mapping (see `backend/file.ts`) can alias two distinct
  * source keys onto one destination file; the file backend rejects the second
@@ -43,7 +70,7 @@
  * ```
  */
 
-import type { Backend, CorpusError, Result, SnapshotMeta } from "./types.js";
+import type { Backend, BatchOp, CorpusError, Result, SnapshotMeta } from "./types.js";
 import { ok, err } from "./types.js";
 import { parallel_map } from "./concurrency.js";
 import { pipe } from "./result.js";
@@ -80,14 +107,34 @@ export type CopyOpts = {
 	/** Only copy versions carrying ALL of these tags (same semantics as `ListOpts.tags`). */
 	tags?: string[];
 	/**
-	 * Preview mode. `dest.metadata.get` is still checked (so `versions_copied`
-	 * / `versions_skipped` reflect what a real run would do), but no reads or
-	 * writes touch `dest.data` and nothing is written to `dest` at all —
-	 * `data_objects_copied`, `data_objects_skipped`, and `bytes_copied` stay 0.
+	 * Preview mode. Destination presence is still checked (per-version
+	 * `metadata.get` on the per-version path, a one-time destination listing
+	 * on the batched path — so `versions_copied` / `versions_skipped` reflect
+	 * what a real run would do), but no reads or writes touch `dest.data` and
+	 * nothing is written to `dest` at all — `data_objects_copied`,
+	 * `data_objects_skipped`, and `bytes_copied` stay 0.
 	 */
 	dry_run?: boolean;
 	/** Max concurrent version-level transfers per store. Default 4. */
 	concurrency?: number;
+	/**
+	 * Use the batched commit path when `dest.apply_batch` exists (default
+	 * true). `false` forces the per-version path (one `metadata.put` per
+	 * version) even when the destination supports batches — e.g. for a layered
+	 * destination whose cache layers should be populated by the copy's
+	 * `metadata.put` fan-out rather than left to fill lazily from the bottom
+	 * write layer.
+	 */
+	batch?: boolean;
+	/**
+	 * Versions per `apply_batch` chunk on the batched path. Default 100.
+	 * Ignored on the per-version path. Each chunk is one atomic apply, so the
+	 * size also bounds the redo work after an interrupted copy; 100 keeps a
+	 * chunk far below D1's per-statement parameter limits (each `meta_put`
+	 * compiles to ~12 bound parameters → ~1.2k per chunk) while amortising the
+	 * batch round-trip.
+	 */
+	batch_size?: number;
 	on_progress?: (event: CopyProgressEvent) => void;
 };
 
@@ -108,6 +155,8 @@ export type CopySummary = {
 };
 
 type VersionOutcome = { copied: boolean };
+
+type StoreCounts = { copied: number; skipped: number };
 
 /** Per-call singleflight transfer of one data blob, deduplicated by `data_key`. */
 type DataTransferrer = (data_key: string, size_bytes: number) => Promise<Result<void, CorpusError>>;
@@ -177,6 +226,7 @@ function make_data_transferrer(
 }
 
 /**
+ * Per-version path (destinations without `apply_batch`, or `batch: false`).
  * Copy (or skip) one version. Data is always transferred BEFORE metadata is
  * written at `dest` — an interruption between the two calls leaves no
  * metadata pointing at missing data (the reverse order would).
@@ -209,27 +259,185 @@ async function copy_version(
 }
 
 /**
+ * Per-version store driver: the existing `parallel_map` loop over
+ * `copy_version`, extracted so `copy()` can dispatch between the two paths.
+ */
+async function copy_store_per_version(
+	dest: Backend,
+	store_id: string,
+	metas: SnapshotMeta[],
+	dry_run: boolean,
+	concurrency: number,
+	on_progress: (event: CopyProgressEvent) => void,
+	transfer_data: DataTransferrer,
+): Promise<Result<StoreCounts, CorpusError>> {
+	let copied = 0;
+	let skipped = 0;
+	let aborted: CorpusError | undefined;
+
+	await parallel_map(
+		metas,
+		async (meta) => {
+			if (aborted) return;
+			const result = await copy_version(meta, dest, dry_run, on_progress, transfer_data);
+			if (!result.ok) {
+				aborted = result.error;
+				return;
+			}
+			if (result.value.copied) copied++;
+			else skipped++;
+		},
+		concurrency,
+	);
+
+	if (aborted) return err(aborted);
+	return ok({ copied, skipped });
+}
+
+/**
+ * Batched store driver (destination has `apply_batch`). Reads the
+ * destination's version listing ONCE, then transfers only the missing
+ * versions' blobs (same singleflight transferrer as the per-version path) and
+ * commits their metadata through `apply_batch` in chunks of `batch_size`.
+ *
+ * Data-before-metadata holds at chunk granularity: every blob is transferred
+ * before the first chunk's metadata commits, so an interrupted copy never
+ * leaves metadata pointing at missing data. A failed data transfer aborts the
+ * store before any chunk commits (nothing is half-committed); a failed
+ * `apply_batch` leaves earlier chunks committed — metadata for versions whose
+ * data IS present — and a re-run resumes via the destination listing.
+ *
+ * The destination's own event stream is thinner here: built-in backends emit
+ * no per-op events from `apply_batch` (unlike `metadata.put`'s `meta_put`).
+ * The `on_progress` stream is equivalent, with `version_skipped` events
+ * emitted up front before any transfer.
+ */
+async function copy_store_batched(
+	dest: Backend,
+	store_id: string,
+	metas: SnapshotMeta[],
+	dry_run: boolean,
+	concurrency: number,
+	batch_size: number,
+	on_progress: (event: CopyProgressEvent) => void,
+	transfer_data: DataTransferrer,
+): Promise<Result<StoreCounts, CorpusError>> {
+	const apply_batch = dest.apply_batch;
+	if (!apply_batch) {
+		return err({
+			kind: "invalid_config",
+			message: "copy(): batched path requires a destination backend with apply_batch",
+		});
+	}
+
+	const dest_versions = new Set<string>();
+	for await (const meta of dest.metadata.list(store_id)) dest_versions.add(meta.version);
+
+	// A failed dest listing ENDS the AsyncIterable silently (the listing
+	// signature has no error channel). "Destination looks empty while the
+	// source has versions" is the one detectable total-failure shape: probe
+	// one version through the error-channelled `metadata.get`. A `get` hit
+	// proves the listing lied (abort, never re-copy everything); any error
+	// other than not_found means the backend is broken. A partially-truncated
+	// (non-empty) listing stays undetectable and degrades to idempotent
+	// re-copies of the versions it hid.
+	const first_meta = metas[0];
+	if (dest_versions.size === 0 && first_meta !== undefined) {
+		const probe = await dest.metadata.get(store_id, first_meta.version);
+		if (probe.ok) {
+			return err({
+				kind: "storage_error",
+				operation: "dest.metadata.list",
+				cause: new Error(
+					`copy(): destination listing for store '${store_id}' failed silently — version '${first_meta.version}' exists at dest but was absent from the listing`,
+				),
+			});
+		}
+		if (probe.error.kind !== "not_found") return err(probe.error);
+	}
+
+	const missing: SnapshotMeta[] = [];
+	let skipped = 0;
+	for (const meta of metas) {
+		if (dest_versions.has(meta.version)) {
+			on_progress({ type: "version_skipped", store_id, version: meta.version });
+			skipped++;
+		} else {
+			missing.push(meta);
+		}
+	}
+
+	if (dry_run) {
+		for (const meta of missing) {
+			on_progress({ type: "version_copied", store_id, version: meta.version });
+		}
+		return ok({ copied: missing.length, skipped });
+	}
+
+	let aborted: CorpusError | undefined;
+	const transferred: SnapshotMeta[] = [];
+
+	await parallel_map(
+		missing,
+		async (meta) => {
+			if (aborted) return;
+			const result = await transfer_data(meta.data_key, meta.size_bytes);
+			if (!result.ok) {
+				aborted = result.error;
+				return;
+			}
+			transferred.push(meta);
+		},
+		concurrency,
+	);
+
+	if (aborted) return err(aborted);
+
+	let copied = 0;
+	for (let offset = 0; offset < transferred.length; offset += batch_size) {
+		const chunk = transferred.slice(offset, offset + batch_size);
+		const ops: BatchOp[] = chunk.map((meta) => ({ type: "meta_put", meta }));
+		const commit = await apply_batch(ops);
+		if (!commit.ok) return err(commit.error);
+		for (const meta of chunk) {
+			on_progress({ type: "version_copied", store_id, version: meta.version });
+		}
+		copied += chunk.length;
+	}
+
+	return ok({ copied, skipped });
+}
+
+/**
  * Copy snapshots from `source` to `dest`, transferring only what's missing
  * at the destination.
  * @category Core
  * @group Copy
  *
  * See the module doc for the full skip/dedup semantics. Store enumeration
- * and per-store version listing are sequential; version-level data+metadata
- * transfer within a store is bounded by `opts.concurrency` (default 4) via
+ * and per-store version listing are sequential; version-level data transfer
+ * within a store is bounded by `opts.concurrency` (default 4) via
  * `parallel_map`. A version-level error short-circuits the REST of that
- * store (no further versions start) and is returned as the overall `err()`
- * — the `on_progress` callback is the only channel that reports partial
+ * store (no further versions start, and on the batched path no metadata
+ * chunk commits) and is returned as the overall `err()` — the
+ * `on_progress` callback is the only channel that reports partial
  * progress made before the failure.
+ *
+ * When `dest.apply_batch` exists and `opts.batch` is not `false`, metadata
+ * commits are batched in chunks of `opts.batch_size` (default 100); the
+ * per-version path (one `metadata.put` per version) stays the default for
+ * destinations without `apply_batch` (e.g. the remote backend).
  *
  * `copy()` cannot see source listing failures: a failed `list`/`list_stores`
  * just ends the iterator and yields a "successful" 0-version summary. Build
  * the source backend with `with_error_tracking()` and check
- * `tracker.errors` after `copy()` to detect them.
+ * `tracker.errors` after `copy()` to detect them. On the batched path,
+ * a destination listing that fails while looking empty is detected via a
+ * `metadata.get` probe and aborts the store instead (see the module doc).
  *
  * @param source - Backend to read snapshots from
  * @param dest - Backend to write snapshots to
- * @param opts - Store/tag filters, dry-run, concurrency, progress callback
+ * @param opts - Store/tag filters, dry-run, concurrency, batching, progress callback
  * @returns A `CopySummary` on success, or the first `CorpusError` encountered
  *
  * @example
@@ -253,6 +461,8 @@ export async function copy(
 
 	const dry_run = opts.dry_run ?? false;
 	const concurrency = opts.concurrency ?? 4;
+	const batch_size = opts.batch_size ?? 100;
+	const use_batch = (opts.batch ?? true) && dest.apply_batch !== undefined;
 	const on_progress = opts.on_progress ?? noop_progress;
 
 	let data_objects_copied = 0;
@@ -280,34 +490,19 @@ export async function copy(
 		const metas: SnapshotMeta[] = [];
 		for await (const meta of source.metadata.list(store_id, { tags: opts.tags })) metas.push(meta);
 
-		let store_versions_copied = 0;
-		let store_versions_skipped = 0;
-		let aborted: CorpusError | undefined;
+		const store_result = use_batch
+			? await copy_store_batched(dest, store_id, metas, dry_run, concurrency, batch_size, emit, transfer_data)
+			: await copy_store_per_version(dest, store_id, metas, dry_run, concurrency, emit, transfer_data);
 
-		await parallel_map(
-			metas,
-			async (meta) => {
-				if (aborted) return;
-				const result = await copy_version(meta, dest, dry_run, emit, transfer_data);
-				if (!result.ok) {
-					aborted = result.error;
-					return;
-				}
-				if (result.value.copied) store_versions_copied++;
-				else store_versions_skipped++;
-			},
-			concurrency,
-		);
+		if (!store_result.ok) return err(store_result.error);
 
-		if (aborted) return err(aborted);
-
-		versions_copied += store_versions_copied;
-		versions_skipped += store_versions_skipped;
+		versions_copied += store_result.value.copied;
+		versions_skipped += store_result.value.skipped;
 		emit({
 			type: "store_done",
 			store_id,
-			versions_copied: store_versions_copied,
-			versions_skipped: store_versions_skipped,
+			versions_copied: store_result.value.copied,
+			versions_skipped: store_result.value.skipped,
 		});
 	}
 

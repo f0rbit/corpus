@@ -54,6 +54,10 @@ async function bytes_at(backend: Backend, data_key: string): Promise<Uint8Array>
 	return got.value.bytes();
 }
 
+function per_version_dest(backend: Backend): Backend {
+	return { ...backend, apply_batch: undefined };
+}
+
 describe("copy() — integration", () => {
 	let src_dir = "";
 	let dest_dir = "";
@@ -273,7 +277,110 @@ describe("copy() — integration", () => {
 		// Closes the verification gap noted at review time: data-before-metadata
 		// ordering (copy_version's doc comment) was checked "by reasoning" —
 		// this test forces an actual mid-copy failure and asserts the invariant
-		// holds, not just that the code reads that way.
+		// holds, not just that the code reads that way. Run for BOTH paths:
+		// per-version (failure injected into dest.data.put) and batched
+		// (failure injected into apply_batch after the first chunk commits —
+		// the batched path transfers all blobs before any chunk commits, so a
+		// data.put injection there would never reach the commit phase).
+		const source = create_file_backend({ base_path: src_dir });
+
+		const versions = ["v1", "v2", "v3", "v4"];
+		for (const version of versions) {
+			await seed(
+				source,
+				make_meta({ store_id: "docs", version, data_key: `docs/hash-${version}` }),
+				new TextEncoder().encode(`payload-${version}`),
+			);
+		}
+
+		async function run_mode(mode: "per-version" | "batched"): Promise<void> {
+			const mode_dir = await make_tmp_dir(`copy-dest-${mode}`);
+			try {
+				const dest = create_file_backend({ base_path: mode_dir });
+				const FAIL_AFTER = 2;
+				let put_calls = 0;
+				let batch_calls = 0;
+				const failing_dest: Backend =
+					mode === "per-version"
+						? {
+								...dest,
+								data: {
+									...dest.data,
+									async put(data_key, data) {
+										put_calls++;
+										if (put_calls > FAIL_AFTER) {
+											return err({
+												kind: "storage_error",
+												cause: new Error("simulated interruption"),
+												operation: "put",
+											});
+										}
+										return dest.data.put(data_key, data);
+									},
+								},
+							}
+						: {
+								...dest,
+								apply_batch: async (ops) => {
+									batch_calls++;
+									if (batch_calls === FAIL_AFTER) {
+										return err({
+											kind: "transaction_aborted",
+											reason: "apply_batch_failed",
+											cause: new Error("simulated chunk failure"),
+										});
+									}
+									return dest.apply_batch!(ops);
+								},
+							};
+
+				const mode_opts = mode === "per-version" ? { concurrency: 1, batch: false } : { batch_size: 2 };
+				const interrupted = await copy(source, failing_dest, mode_opts);
+				expect(interrupted.ok).toBe(false);
+
+				const dest_metas_after_interruption = await collect(dest, "docs");
+				expect(dest_metas_after_interruption.length).toBeGreaterThan(0);
+				expect(dest_metas_after_interruption.length).toBeLessThan(versions.length);
+
+				// The core invariant: every metadata row that DID land at dest has
+				// its data already present. Interrupting mid-copy must never
+				// produce metadata pointing at missing data.
+				for (const meta of dest_metas_after_interruption) {
+					expect(await dest.data.exists(meta.data_key)).toBe(true);
+				}
+				// And the converse for what didn't land: no orphaned metadata for
+				// the versions that failed/never started.
+				const copied_versions = new Set(dest_metas_after_interruption.map((m) => m.version));
+				for (const version of versions) {
+					if (copied_versions.has(version)) continue;
+					const got = await dest.metadata.get("docs", version);
+					expect(got.ok).toBe(false);
+				}
+
+				// Resumability: re-run against the real (non-failing) dest completes
+				// the remaining versions without re-transferring what already landed.
+				const resumed = await copy(source, dest, mode_opts);
+				expect(resumed.ok).toBe(true);
+				if (!resumed.ok) return;
+				expect(resumed.value.versions_copied).toBe(versions.length - dest_metas_after_interruption.length);
+				expect(resumed.value.versions_skipped).toBe(dest_metas_after_interruption.length);
+
+				const final_source_metas = await collect(source, "docs");
+				const final_dest_metas = await collect(dest, "docs");
+				expect(final_dest_metas).toEqual(final_source_metas);
+				for (const version of versions) {
+					expect(await dest.data.exists(`docs/hash-${version}`)).toBe(true);
+				}
+			} finally {
+				await remove_tmp_dir(mode_dir);
+			}
+		}
+
+		await run_mode("per-version");
+		await run_mode("batched");
+	});
+
+	it("commits metadata in batch_size chunks and resumes after a chunk failure", async () => {
 		const source = create_file_backend({ base_path: src_dir });
 		const dest = create_file_backend({ base_path: dest_dir });
 
@@ -286,60 +393,216 @@ describe("copy() — integration", () => {
 			);
 		}
 
-		const FAIL_AFTER = 2;
-		let put_calls = 0;
+		let batch_calls = 0;
 		const failing_dest: Backend = {
 			...dest,
-			data: {
-				...dest.data,
-				async put(data_key, data) {
-					put_calls++;
-					if (put_calls > FAIL_AFTER) {
-						return err({ kind: "storage_error", cause: new Error("simulated interruption"), operation: "put" });
-					}
-					return dest.data.put(data_key, data);
-				},
+			apply_batch: async (ops) => {
+				batch_calls++;
+				if (batch_calls === 2) {
+					return err({
+						kind: "transaction_aborted",
+						reason: "apply_batch_failed",
+						cause: new Error("simulated chunk failure"),
+					});
+				}
+				return dest.apply_batch!(ops);
 			},
 		};
 
-		// concurrency: 1 makes the failure point deterministic — the Nth data
-		// write fails, everything after it never starts.
-		const interrupted = await copy(source, failing_dest, { concurrency: 1 });
+		const interrupted = await copy(source, failing_dest, { batch_size: 2 });
 		expect(interrupted.ok).toBe(false);
+		// 4 versions / batch_size 2 = 2 chunks: the first commits, the second
+		// fails, and no further chunk is attempted.
+		expect(batch_calls).toBe(2);
 
-		const dest_metas_after_interruption = await collect(dest, "docs");
-		expect(dest_metas_after_interruption.length).toBeGreaterThan(0);
-		expect(dest_metas_after_interruption.length).toBeLessThan(versions.length);
-
-		// The core invariant: every metadata row that DID land at dest has its
-		// data already present. Interrupting mid-copy must never produce
-		// metadata pointing at missing data.
-		for (const meta of dest_metas_after_interruption) {
+		// The failed chunk's versions are absent at dest; the committed chunk's
+		// versions all have their data (blobs transfer before any commit).
+		const landed = await collect(dest, "docs");
+		expect(landed).toHaveLength(2);
+		for (const meta of landed) {
 			expect(await dest.data.exists(meta.data_key)).toBe(true);
 		}
-		// And the converse for what didn't land: no orphaned metadata for the
-		// versions that failed/never started.
-		const copied_versions = new Set(dest_metas_after_interruption.map((m) => m.version));
+		const landed_versions = new Set(landed.map((m) => m.version));
 		for (const version of versions) {
-			if (copied_versions.has(version)) continue;
-			const got = await dest.metadata.get("docs", version);
-			expect(got.ok).toBe(false);
+			if (landed_versions.has(version)) continue;
+			expect((await dest.metadata.get("docs", version)).ok).toBe(false);
 		}
 
-		// Resumability: re-run against the real (non-failing) dest completes
-		// the remaining versions without re-transferring what already landed.
-		const resumed = await copy(source, dest);
+		// Re-run resumes: the committed chunk is skipped, the failed chunk
+		// re-commits (its blobs were already transferred and are skipped via
+		// the data exists check).
+		const resumed = await copy(source, dest, { batch_size: 2 });
 		expect(resumed.ok).toBe(true);
 		if (!resumed.ok) return;
-		expect(resumed.value.versions_copied).toBe(versions.length - dest_metas_after_interruption.length);
-		expect(resumed.value.versions_skipped).toBe(dest_metas_after_interruption.length);
+		expect(resumed.value.versions_copied).toBe(2);
+		expect(resumed.value.versions_skipped).toBe(2);
+		expect(await collect(dest, "docs")).toEqual(await collect(source, "docs"));
+	});
 
-		const final_source_metas = await collect(source, "docs");
-		const final_dest_metas = await collect(dest, "docs");
-		expect(final_dest_metas).toEqual(final_source_metas);
-		for (const version of versions) {
-			expect(await dest.data.exists(`docs/hash-${version}`)).toBe(true);
+	it("aborts the store when the destination listing fails while looking empty (probe)", async () => {
+		const source = create_file_backend({ base_path: src_dir });
+		const dest_inner = create_file_backend({ base_path: dest_dir });
+
+		const bytes = new TextEncoder().encode("already-there");
+		const meta = make_meta({ store_id: "docs", version: "v1", data_key: "docs/hash-v1" });
+		await seed(source, meta, bytes);
+		await seed(dest_inner, meta, bytes);
+
+		// A failed listing ends the AsyncIterable silently — simulate that by
+		// yielding nothing even though dest.metadata.get still resolves the
+		// version. copy() must abort, not re-copy everything.
+		const lying_dest: Backend = {
+			...dest_inner,
+			metadata: { ...dest_inner.metadata, list: async function* () {} },
+		};
+
+		const result = await copy(source, lying_dest);
+		expect(result.ok).toBe(false);
+		if (result.ok || result.error.kind !== "storage_error") return;
+		expect(result.error.operation).toBe("dest.metadata.list");
+	});
+
+	it("propagates a non-not_found probe error when the destination looks empty and get fails", async () => {
+		const source = create_file_backend({ base_path: src_dir });
+		await seed(
+			source,
+			make_meta({ store_id: "docs", version: "v1", data_key: "docs/hash-v1" }),
+			new TextEncoder().encode("a"),
+		);
+
+		const dest_inner = create_file_backend({ base_path: dest_dir });
+		const broken_dest: Backend = {
+			...dest_inner,
+			metadata: {
+				...dest_inner.metadata,
+				list: async function* () {},
+				get: async () => err({ kind: "storage_error", cause: new Error("boom"), operation: "get" }),
+			},
+		};
+
+		const result = await copy(source, broken_dest);
+		expect(result.ok).toBe(false);
+		if (result.ok || result.error.kind !== "storage_error") return;
+		expect(result.error.operation).toBe("get");
+	});
+
+	it("a genuinely empty destination passes the probe and copies everything", async () => {
+		const source = create_file_backend({ base_path: src_dir });
+		const dest = create_file_backend({ base_path: dest_dir });
+
+		await seed(
+			source,
+			make_meta({ store_id: "docs", version: "v1", data_key: "docs/hash-v1" }),
+			new TextEncoder().encode("a"),
+		);
+
+		const result = await copy(source, dest, { batch_size: 1 });
+		expect(result.ok).toBe(true);
+		if (!result.ok) return;
+		expect(result.value.versions_copied).toBe(1);
+		expect(await collect(dest, "docs")).toEqual(await collect(source, "docs"));
+	});
+
+	describe("batched vs per-version path parity", () => {
+		async function assert_parity(
+			batched_dest: Backend,
+			per_dest: Backend,
+			source: Backend,
+			keys: string[],
+		): Promise<void> {
+			const batched = await copy(source, batched_dest);
+			const per_version = await copy(source, per_dest);
+			expect(batched.ok).toBe(true);
+			expect(per_version.ok).toBe(true);
+			if (!batched.ok || !per_version.ok) return;
+
+			expect(batched.value).toEqual(per_version.value);
+
+			// second (skip-everything) run parity
+			const batched_second = await copy(source, batched_dest);
+			const per_second = await copy(source, per_dest);
+			expect(batched_second.ok && per_second.ok).toBe(true);
+			if (batched_second.ok && per_second.ok) {
+				expect(batched_second.value).toEqual(per_second.value);
+			}
+
+			// dry-run parity: same counts, dest untouched
+			const batched_dry = await copy(source, batched_dest, { dry_run: true });
+			const per_dry = await copy(source, per_dest, { dry_run: true });
+			expect(batched_dry.ok && per_dry.ok).toBe(true);
+			if (batched_dry.ok && per_dry.ok) {
+				expect(batched_dry.value).toEqual(per_dry.value);
+			}
+
+			for (const store_id of ["docs", "notes"]) {
+				expect(await collect(batched_dest, store_id)).toEqual(await collect(per_dest, store_id));
+			}
+			for (const data_key of keys) {
+				expect(await bytes_at(batched_dest, data_key)).toEqual(await bytes_at(per_dest, data_key));
+			}
 		}
+
+		it("memory dest — identical summaries and dest state across both paths", async () => {
+			const source = create_memory_backend();
+			const shared_bytes = new TextEncoder().encode("shared-content");
+			await seed(
+				source,
+				make_meta({ store_id: "docs", version: "v1", data_key: "docs/shared", content_hash: "shared" }),
+				shared_bytes,
+			);
+			await seed(
+				source,
+				make_meta({ store_id: "docs", version: "v2", data_key: "docs/shared", content_hash: "shared" }),
+				shared_bytes,
+			);
+			await seed(
+				source,
+				make_meta({ store_id: "docs", version: "v3", data_key: "docs/hash-v3" }),
+				new TextEncoder().encode("c"),
+			);
+			await seed(
+				source,
+				make_meta({ store_id: "notes", version: "v1", data_key: "notes/hash-n1" }),
+				new TextEncoder().encode("n"),
+			);
+
+			await assert_parity(create_memory_backend(), per_version_dest(create_memory_backend()), source, [
+				"docs/shared",
+				"docs/hash-v3",
+				"notes/hash-n1",
+			]);
+		});
+
+		it("file dest — identical summaries and dest state across both paths", async () => {
+			const source = create_file_backend({ base_path: src_dir });
+			await seed(
+				source,
+				make_meta({ store_id: "docs", version: "v1", data_key: "docs/hash-v1" }),
+				new TextEncoder().encode("a"),
+			);
+			await seed(
+				source,
+				make_meta({ store_id: "docs", version: "v2", data_key: "docs/hash-v2" }),
+				new TextEncoder().encode("b"),
+			);
+			await seed(
+				source,
+				make_meta({ store_id: "notes", version: "v1", data_key: "notes/hash-n1" }),
+				new TextEncoder().encode("n"),
+			);
+
+			const per_dir = await make_tmp_dir("copy-dest-per-version");
+			try {
+				await assert_parity(
+					create_file_backend({ base_path: dest_dir }),
+					per_version_dest(create_file_backend({ base_path: per_dir })),
+					source,
+					["docs/hash-v1", "docs/hash-v2", "notes/hash-n1"],
+				);
+			} finally {
+				await remove_tmp_dir(per_dir);
+			}
+		});
 	});
 
 	it("returns invalid_config when the source has no list_stores and no store filter is given", async () => {
