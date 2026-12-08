@@ -20,6 +20,7 @@ const specifier_map: readonly (readonly [string, string])[] = [
 	["@f0rbit/corpus/remote", "remote.ts"],
 	["@f0rbit/corpus/types", "types.ts"],
 	["@f0rbit/corpus/schema", "schema.ts"],
+	["@f0rbit/corpus/bundle", "bundle.ts"],
 	["@f0rbit/corpus", "index.ts"],
 ];
 

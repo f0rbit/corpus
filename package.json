@@ -50,6 +50,11 @@
 			"import": "./dist/remote.js",
 			"require": "./dist/remote.js"
 		},
+		"./bundle": {
+			"types": "./dist/bundle.d.ts",
+			"import": "./dist/bundle.js",
+			"require": "./dist/bundle.js"
+		},
 		"./types": {
 			"types": "./dist/types.d.ts",
 			"import": "./dist/types.js",
