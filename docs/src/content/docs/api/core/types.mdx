@@ -54,8 +54,10 @@ type Store<T> = {
   readonly codec: Codec<T>
   put: (data: T, opts?: PutOpts) => Promise<Result<PutResult, CorpusError>>
   get: (version: string) => Promise<Result<Snapshot<T>, CorpusError>>
+  get_by_meta: (meta: SnapshotMeta) => Promise<Result<Snapshot<T>, CorpusError>>
   get_latest: () => Promise<Result<Snapshot<T>, CorpusError>>
   get_handle: (version: string) => Promise<Result<{ meta: SnapshotMeta; handle: SnapshotHandle<T> }, CorpusError>>
+  get_handle_by_meta: (meta: SnapshotMeta) => Promise<Result<{ meta: SnapshotMeta; handle: SnapshotHandle<T> }, CorpusError>>
   get_latest_handle: () => Promise<Result<{ meta: SnapshotMeta; handle: SnapshotHandle<T> }, CorpusError>>
   get_meta: (version: string) => Promise<Result<SnapshotMeta, CorpusError>>
   list: (opts?: ListOpts) => AsyncIterable<SnapshotMeta>
@@ -67,6 +69,8 @@ type Store<T> = {
 ```
 
 `get_handle` / `get_latest_handle` and `put_stream` are the streaming surface — see [Streaming](/corpus/api/streaming).
+
+`get_by_meta` / `get_handle_by_meta` read a snapshot whose `SnapshotMeta` the caller already holds (typically from a `list()` pass) without consulting metadata again: data is fetched directly by `meta.data_key`, so list-then-read loops stay linear instead of paying one metadata read per item. The meta is trusted verbatim — a version deleted since the listing still resolves if its blob survives, and a `meta.store_id` that doesn't match the store is a `validation_error`, never a cross-store read.
 
 ---
 

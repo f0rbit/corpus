@@ -8,6 +8,9 @@
  * - fidelity — the destination's listing, per store, canonical-sorted and
  *   normalised per the equivalence-rule convention (Dates compared at epoch
  *   ms, list order-independent), equals the source's listing
+ * - path parity — the batched path (`dest.apply_batch` present, chunked
+ *   commits) and the per-version path produce identical summaries and dest
+ *   state for the same source
  *
  * Both backends are `create_memory_backend()`, so the file-backend
  * `data_path` `/`→`_` aliasing gotcha (documented in
@@ -156,6 +159,45 @@ describe("property: copy() — memory to memory", () => {
 					if (!Bun.deepEquals(source_metas, dest_metas)) {
 						throw new Error(
 							`dest listing for store "${store_id}" diverges from source:\n  source: ${JSON.stringify(source_metas)}\n  dest:   ${JSON.stringify(dest_metas)}`,
+						);
+					}
+				}
+			}),
+			{ numRuns: 200 },
+		);
+	});
+
+	test("batched and per-version paths are equivalent (memory dest, chunked commits)", async () => {
+		await fc.assert(
+			fc.asyncProperty(specs_arb, async (specs) => {
+				const source = create_memory_backend();
+				await seed(source, specs);
+
+				// batch_size 1 forces one apply_batch chunk per version, so chunk
+				// boundaries are exercised even for short histories.
+				const batched_dest = create_memory_backend();
+				const per_dest = create_memory_backend();
+				const per_version_dest: Backend = { ...per_dest, apply_batch: undefined };
+
+				const batched = await copy(source, batched_dest, { batch_size: 1 });
+				const per_version = await copy(source, per_version_dest);
+				if (!batched.ok || !per_version.ok) {
+					throw new Error(
+						`copy() failed: batched=${batched.ok ? "ok" : batched.error.kind} per_version=${per_version.ok ? "ok" : per_version.error.kind}`,
+					);
+				}
+				if (!Bun.deepEquals(batched.value, per_version.value)) {
+					throw new Error(
+						`summaries diverge:\n  batched:     ${JSON.stringify(batched.value)}\n  per_version: ${JSON.stringify(per_version.value)}`,
+					);
+				}
+
+				for (const store_id of STORE_IDS) {
+					const batched_metas = canonical(await collect(batched_dest, store_id));
+					const per_metas = canonical(await collect(per_version_dest, store_id));
+					if (!Bun.deepEquals(batched_metas, per_metas)) {
+						throw new Error(
+							`dest listing for store "${store_id}" diverges between paths:\n  batched:     ${JSON.stringify(batched_metas)}\n  per_version: ${JSON.stringify(per_metas)}`,
 						);
 					}
 				}
