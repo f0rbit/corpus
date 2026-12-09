@@ -8,6 +8,7 @@ import type {
 	BatchOp,
 	CorpusError,
 	DataClient,
+	LatestOpts,
 	MetadataClient,
 	Result,
 	SnapshotMeta,
@@ -31,6 +32,25 @@ const TX_DIR_PREFIX = ".tx-";
 
 function to_error(cause: unknown): Error {
 	return cause instanceof Error ? cause : new Error(String(cause));
+}
+
+/** Collects store ids from a listing generator (`list_all_stores` already degrades I/O failures to an empty walk). */
+async function collect_stores(source: AsyncIterable<string>): Promise<string[]> {
+	const ids: string[] = [];
+	for await (const id of source) ids.push(id);
+	return ids;
+}
+
+/**
+ * `create_metadata_client` has no error channel for `get`/`put`/`delete`
+ * (its storage contract is throw-based), so the file backend surfaces a
+ * rejected storage op as a `storage_error` Result naming the operation.
+ */
+function unwrap_storage_failure<T>(
+	call: Promise<Result<T, CorpusError>>,
+	operation: string,
+): Promise<Result<T, CorpusError>> {
+	return call.catch((cause: unknown) => err(storage_error(operation)(cause)));
 }
 
 export type FileBackendConfig = {
@@ -215,15 +235,22 @@ export function create_file_backend(config: FileBackendConfig): Backend {
 	}
 
 	/**
-	 * Returns the store's parsed metadata map. On a stamp hit this is the
-	 * CACHED map — treat it as read-only and copy (`new Map(...)`) before
-	 * mutating; readers must thaw individual entries with `copy_meta`.
+	 * Returns the store's parsed metadata map, or an error when the on-disk
+	 * `_meta.json` is unreadable or fails its schema parse. A MISSING file
+	 * (ENOENT) is an empty store, as always; ANY other read/parse failure is
+	 * an error — never silently empty, so callers cannot mistake corruption
+	 * for "no versions" and rewrite the file from scratch.
+	 *
+	 * On a stamp hit this is the CACHED map — treat it as read-only and copy
+	 * (`new Map(...)`) before mutating; readers must thaw individual entries
+	 * with `copy_meta`. A failed read is never cached, so a repaired file is
+	 * picked up on the next call.
 	 */
-	async function read_store_meta(store_id: string): Promise<Map<string, SnapshotMeta>> {
+	async function read_store_meta(store_id: string): Promise<Result<Map<string, SnapshotMeta>, Error>> {
 		const path = meta_path(store_id);
 		const stamp = await stamp_of(path);
 		const cached = meta_cache.get(store_id);
-		if (cached && stamp && same_stamp(stamp, cached.stamp)) return cached.versions;
+		if (cached && stamp && same_stamp(stamp, cached.stamp)) return ok(cached.versions);
 
 		const file = Bun.file(path);
 		const parsed = await try_catch_async(
@@ -233,16 +260,26 @@ export function create_file_backend(config: FileBackendConfig): Backend {
 				const entries = z.array(z.tuple([z.string(), raw_snapshot_meta_schema])).parse(JSON.parse(content));
 				return new Map(entries.map(([key, raw]) => [key, Object.freeze(parse_snapshot_meta(raw))]));
 			},
-			() => null,
+			(cause) => unreadable_file_error("store metadata", path, cause),
 		);
-		// Parse failures are not cached (a later rewrite of the file must be
-		// seen); a missing file just drops any stale entry.
+		// A failed read is never cached; a missing file just drops any stale entry.
 		if (!parsed.ok || !stamp) {
 			meta_cache.delete(store_id);
-			return parsed.ok ? parsed.value : new Map();
+			return parsed.ok ? ok(parsed.value) : parsed;
 		}
 		meta_cache.set(store_id, { stamp, versions: parsed.value });
-		return parsed.value;
+		return ok(parsed.value);
+	}
+
+	/** Unwraps `read_store_meta` for the throw-channel `MetadataStorage` ops. */
+	async function read_store_meta_or_throw(store_id: string): Promise<Map<string, SnapshotMeta>> {
+		const store_meta = await read_store_meta(store_id);
+		if (!store_meta.ok) return Promise.reject(store_meta.error);
+		return store_meta.value;
+	}
+
+	function unreadable_file_error(what: string, path: string, cause: unknown): Error {
+		return new Error(`cannot read ${what}: ${path}: ${to_error(cause).message}`, { cause: to_error(cause) });
 	}
 
 	async function write_store_meta(store_id: string, meta_map: Map<string, SnapshotMeta>): Promise<void> {
@@ -276,44 +313,52 @@ export function create_file_backend(config: FileBackendConfig): Backend {
 
 	const metadata_storage: MetadataStorage = {
 		async get(store_id, version) {
-			const store_meta = await read_store_meta(store_id);
+			const store_meta = await read_store_meta_or_throw(store_id);
 			const meta = store_meta.get(version);
 			return meta ? copy_meta(meta, false) : null;
 		},
 
 		put: (meta) =>
 			locked([meta_lock(meta.store_id)], async () => {
-				const store_meta = new Map(await read_store_meta(meta.store_id));
+				const store_meta = new Map(await read_store_meta_or_throw(meta.store_id));
 				store_meta.set(meta.version, copy_meta(meta, true));
 				await write_store_meta(meta.store_id, store_meta);
 			}),
 
 		delete: (store_id, version) =>
 			locked([meta_lock(store_id)], async () => {
-				const store_meta = new Map(await read_store_meta(store_id));
+				const store_meta = new Map(await read_store_meta_or_throw(store_id));
 				store_meta.delete(version);
 				await write_store_meta(store_id, store_meta);
 			}),
 
 		async *list(store_id) {
-			if (store_id) {
-				const store_meta = await read_store_meta(store_id);
-				for (const meta of store_meta.values()) {
-					yield copy_meta(meta, false);
+			const ids = store_id ? [store_id] : await collect_stores(list_all_stores());
+			for (const sid of ids) {
+				const store_meta = await read_store_meta(sid);
+				// Same contract as the drizzle layer: a listing failure is an
+				// `error` event and the iterable ends — the signature has no
+				// error channel.
+				if (!store_meta.ok) {
+					emit({ type: "error", error: storage_error("metadata.list")(store_meta.error) });
+					return;
 				}
-			} else {
-				for await (const sid of list_all_stores()) {
-					const store_meta = await read_store_meta(sid);
-					for (const meta of store_meta.values()) {
-						yield copy_meta(meta, false);
-					}
+				for (const meta of store_meta.value.values()) {
+					yield copy_meta(meta, false);
 				}
 			}
 		},
 
 		async find_by_hash(store_id, content_hash) {
 			const store_meta = await read_store_meta(store_id);
-			for (const meta of store_meta.values()) {
+			// No Result channel on this signature — surface the failure as an
+			// error event and report no match (callers that write anyway hit
+			// the honest `metadata.put` error; nothing is silently deleted).
+			if (!store_meta.ok) {
+				emit({ type: "error", error: storage_error("metadata.find_by_hash")(store_meta.error) });
+				return null;
+			}
+			for (const meta of store_meta.value.values()) {
 				if (meta.content_hash === content_hash) {
 					return copy_meta(meta, false);
 				}
@@ -354,12 +399,50 @@ export function create_file_backend(config: FileBackendConfig): Backend {
 		},
 	};
 
+	/**
+	 * `get_latest` reads the store map directly (instead of iterating
+	 * `metadata_storage.list`, whose corrupt-store contract is error-event +
+	 * end, which would degrade to a misleading `not_found`) and mirrors the
+	 * base implementation's entity filter and `>=` insertion-order tie-break.
+	 */
+	const base_metadata = create_metadata_client(metadata_storage, emit);
+
+	async function get_latest_from_store(
+		store_id: string,
+		opts?: LatestOpts,
+	): Promise<Result<SnapshotMeta, CorpusError>> {
+		const store_meta = await read_store_meta_or_throw(store_id);
+		let latest: SnapshotMeta | null = null;
+		for (const meta of store_meta.values()) {
+			if (opts?.entity_key !== undefined && meta.entity_key !== opts.entity_key) continue;
+			// >= : on equal created_at the later-inserted snapshot wins (Map preserves insertion order)
+			if (!latest || meta.created_at >= latest.created_at) {
+				latest = meta;
+			}
+		}
+		if (!latest) {
+			return err({ kind: "not_found", store_id, version: "latest" });
+		}
+		return ok(copy_meta(latest, false));
+	}
+
 	const metadata: MetadataClient = {
 		...create_metadata_client(metadata_storage, emit),
+		get: (store_id, version) => unwrap_storage_failure(base_metadata.get(store_id, version), "metadata.get"),
+		put: (meta) => unwrap_storage_failure(base_metadata.put(meta), "metadata.put"),
+		delete: (store_id, version) => unwrap_storage_failure(base_metadata.delete(store_id, version), "metadata.delete"),
+		get_latest: (store_id, opts) =>
+			unwrap_storage_failure(get_latest_from_store(store_id, opts), "metadata.get_latest"),
 		async *list_stores() {
 			const ids: string[] = [];
 			for await (const store_id of list_all_stores()) {
-				if ((await read_store_meta(store_id)).size > 0) ids.push(store_id);
+				const store_meta = await read_store_meta(store_id);
+				// Same contract as the drizzle layer: emit an `error` event and end.
+				if (!store_meta.ok) {
+					emit({ type: "error", error: storage_error("metadata.list_stores")(store_meta.error) });
+					return;
+				}
+				if (store_meta.value.size > 0) ids.push(store_id);
 			}
 			for (const id of ids.toSorted()) {
 				yield id;
@@ -387,14 +470,25 @@ export function create_file_backend(config: FileBackendConfig): Backend {
 
 	const file_path = join(base_path, "_observations.json");
 
+	/**
+	 * A MISSING `_observations.json` is an empty row set, as always; ANY other
+	 * read/parse failure is an error — the observation adapter surface has no
+	 * Result channel, so the failure propagates and is mapped by the
+	 * observations client (`storage_error`, never silently empty). This keeps
+	 * `add_one`/`remove_one`/`apply_batch` from overwriting a corrupt file
+	 * from an empty row set.
+	 */
 	async function read_observations(): Promise<ObservationRow[]> {
-		const file = Bun.file(file_path);
-		if (!(await file.exists())) return [];
-		const rows = await try_catch_async(
-			() => file.json() as Promise<ObservationRow[]>,
-			() => null,
+		const parsed = await try_catch_async(
+			async () => {
+				const file = Bun.file(file_path);
+				if (!(await file.exists())) return null;
+				return (await file.json()) as ObservationRow[];
+			},
+			(cause) => unreadable_file_error("observations", file_path, cause),
 		);
-		return rows.ok ? rows.value : [];
+		if (!parsed.ok) return Promise.reject(parsed.error);
+		return parsed.value ?? [];
 	}
 
 	async function write_observations(rows: ObservationRow[]): Promise<void> {
@@ -553,7 +647,7 @@ export function create_file_backend(config: FileBackendConfig): Backend {
 			for (const [store_id, bucket] of meta_changes) {
 				const live = meta_path(store_id);
 				const staged = join(staged_meta_dir, `${store_id}.json`);
-				const merged = new Map(await read_store_meta(store_id));
+				const merged = new Map(await read_store_meta_or_throw(store_id));
 				for (const meta of bucket.puts) merged.set(meta.version, copy_meta(meta, true));
 				for (const version of bucket.deletes) merged.delete(version);
 				await mkdir(dirname(staged), { recursive: true });
