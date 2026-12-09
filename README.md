@@ -33,6 +33,44 @@ if (result.ok) {
 }
 ```
 
+## upgrading to 0.11.0
+
+- **`CorpusError` gains two variants** — `bundle_rejected` (with a `reason` from `BUNDLE_REJECT_REASONS`) and `bundle_not_found`. Exhaustive `switch`es over `CorpusError["kind"]`, `error_path_exhaustive` provoke tables typed over `CorpusError`, and downstream `register()` failure tables stop compiling until they add arms.
+- **`Store<T>` requires `get_by_meta` / `get_handle_by_meta`** (#67) — affects hand-written `Store` implementations only; `create_store` is the only factory in-repo.
+- **`copy()`'s batched path** (used whenever `dest.apply_batch` exists): built-in backends emit no per-op events from `apply_batch`, so a destination's `meta_put` events disappear on the batched path; within a store, `version_skipped` events are emitted **before** `version_copied`. Layered destinations commit through the bottom write layer only (cache layers stay cold) — pass `batch: false` to restore the per-version `metadata.put` fan-out.
+- **File backend corruption is now an error, never silent.** A corrupt or unreadable `_meta.json` / `_observations.json` returns `storage_error` (and `list`/`list_stores`/`observations.query` emit one `error` event and end) instead of reading as empty, and a put never rewrites a corrupt file. `observations.query` no longer throws on an undecodable row. Snapshot metadata with an unparsable `created_at`/`invoked_at` in a file-backend `_meta.json` is rejected the same way. No D1 migration is needed for 0.11.0.
+- **Bundle verification classifies corruption.** `open_bundle` maps corrupt bundled content (malformed store `_meta.json`, corrupt `_observations.json`, undecodable observation row) to `bundle_rejected` (`digest_mismatch` / `observation_digest_mismatch` / `observation_invalid`) so `drain` acks it rejected; genuine filesystem errors stay `storage_error` and are retried.
+
+## bundles
+
+A **bundle** is a verified, portable directory of snapshots (and optionally observations) plus a signed manifest — for disconnected, one-way replication where the producer is less trusted than the consumer. `build_bundle` stages + digests + optionally signs; `open_bundle` verifies every byte before anything is applied; `apply_bundle` copies a verified bundle into a live backend.
+
+```typescript
+import { z } from "zod";
+import { copy } from "@f0rbit/corpus";
+import { create_file_backend } from "@f0rbit/corpus/file";
+import { build_bundle, open_bundle } from "@f0rbit/corpus/bundle";
+
+// Produce: incremental export into the staging backend.
+const built = await build_bundle({
+	root: "./out/bundle",
+	meta_schema: z.object({ label: z.string() }),
+	meta: { label: "nightly" },
+	fill: (staging) =>
+		copy(create_file_backend({ base_path: "./data" }), staging, {
+			stores: ["docs"],
+			after: new Date("2026-01-01T00:00:00.000Z"), // previous bundle's max created_at
+		}),
+});
+
+// Consume: verify every byte (optionally a signature), then apply.
+const opened = await open_bundle("./inbox/bundle", {
+	meta_schema: z.object({ label: z.string() }),
+});
+```
+
+Transports (`create_local_spool_transport` Maildir-style spool, `create_memory_transport`) and the `drain` importer loop — verify, apply, project, ack, and re-delivery-safe by construction — round out the entry point. See the [bundles guide](https://f0rbit.github.io/corpus/guides/bundles/) and the [bundle](https://f0rbit.github.io/corpus/api/bundle/) / [copy](https://f0rbit.github.io/corpus/api/copy/) API references.
+
 ## zod compatibility
 
 corpus supports **zod 3.25 or newer** (tested on 3.25.76 and 4.x). Two details make this work:

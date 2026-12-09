@@ -1,0 +1,280 @@
+---
+title: Bundle
+description: build_bundle / open_bundle / apply_bundle — the verified-bundle entry point (Bun/Node only).
+---
+
+Every export below comes from `@f0rbit/corpus/bundle` — a Bun/Node-only entry (it imports `node:fs`) that is **never** re-exported from the main barrel or `/cloudflare`. All functions return `Result` and never throw.
+
+```typescript
+import { build_bundle, open_bundle, apply_bundle } from "@f0rbit/corpus/bundle";
+```
+
+## Build
+
+### `build_bundle`
+
+```ts nocheck
+build_bundle<M, E>(opts: BuildBundleOpts<M, E>): Promise<Result<BuiltBundle<M>, CorpusError | E>>
+```
+
+Build a bundle at `opts.root`: stage into `<root>.building`, hand the staging backend to `opts.fill`, derive the manifest content from the staged backend, check the bundle invariants (default data-key layout, store claiming, observation ids), optionally sign, write `manifest.json` canonically, then rename staging onto `root`. A failure removes the staging tree and returns the **original** error — never a half-written bundle.
+
+`BuildBundleOpts<M, E>`:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `root` | `string` | Final bundle directory. Must not exist. |
+| `meta_schema` | `SchemaLike<M>` | Your manifest payload schema; validates `meta` at build **and** open time. |
+| `meta` | `M` | App-defined payload. Must be JSON-safe — a `Date` or class instance fails the build. |
+| `fill` | `(staging: Backend) => Promise<Result<unknown, E>>` | Payload mode: one `corpus.transaction` over the staging backend. Export mode: `copy(source, staging, { stores, after, observations: true })`. |
+| `clock?` | `() => Date` | Injected clock for `bundle_id` / `created_at`. Default `system_clock`. |
+| `bundle_id?` | `string` | Explicit id; must match `bundle_id_schema` (1–128 chars of `[A-Za-z0-9_-]`). Default: time-sortable `<yyyymmddThhmmssZ>-<8 hex>`. |
+| `signer?` | `BundleSigner` | Signs the signing payload (canonical manifest minus `signature`); a signer error fails the build with the original error. |
+
+Errors: `invalid_config` (existing `root`, bad explicit `bundle_id`, signer/import failures), `validation_error` (JSON-unsafe or schema-invalid `meta`), `storage_error` (fs steps, operation `build_bundle.<step>`), any `bundle_rejected` reason from invariant checks, `CorpusError` or `E` propagated from `fill` (a `fill` throw is wrapped as `storage_error("build_bundle.fill")`).
+
+### `BuiltBundle<M>`
+
+`{ root: string; manifest: BundleManifest<M> }` — built but not verified; digest fields are trustworthy because they were computed over the staging backend.
+
+## Manifest format
+
+### `MANIFEST_FILE`
+
+```typescript
+const MANIFEST_FILE = "manifest.json";
+```
+
+### `BUNDLE_FORMAT` / `BUNDLE_FORMAT_VERSION`
+
+```typescript
+const BUNDLE_FORMAT = "corpus-bundle";
+const BUNDLE_FORMAT_VERSION = 1;
+```
+
+`format` literal and `format_version` in every manifest. Another value is `unsupported_format`. Bumping the version is a breaking wire change requiring a v1 reader.
+
+### `bundle_manifest_schema`
+
+Zod strict object — unknown keys fail as `manifest_invalid`. `meta` is `z.unknown()` here; the app's `SchemaLike<M>` validates it at build and open time.
+
+### `RawBundleManifest` / `BundleManifest<M>`
+
+`RawBundleManifest` — the schema's output (`meta` unvalidated). `BundleManifest<M>` — same shape with `meta: M` validated.
+
+### `read_manifest`
+
+```ts nocheck
+read_manifest(root: string): Promise<Result<RawBundleManifest, CorpusError>>
+```
+
+Read and parse `manifest.json` at `root`. Errors: `manifest_missing` (no file), `manifest_invalid` (unreadable/malformed JSON or schema failure), `unsupported_format`, `storage_error` (stat failure).
+
+## Open
+
+### `open_bundle`
+
+```ts nocheck
+open_bundle<M>(root: string, opts: OpenBundleOpts<M>): Promise<Result<VerifiedBundle<M>, CorpusError>>
+```
+
+Full verification of an on-disk bundle. Read-only; the first failing check rejects the bundle with `bundle_rejected` (reason from the [rejection table](#bundle-reject-reasons)). Steps in order: manifest parse → `meta` validation → signature (when a `verifier` is set, before any data read) → store sets → per-store count/digest + snapshot invariants → every blob re-hashed (and content-type/decode-checked when a spec exists) → observations (ids, source stores, optional type allowlist, count/digest).
+
+`OpenBundleOpts<M>`:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `meta_schema` | `SchemaLike<M>` | Required. Validates `meta` at open time. |
+| `stores?` | `readonly BundleStoreSpec[]` | Allowlist: every manifest store and every `observations.source_stores` entry must be listed; listed specs additionally pin codecs for content-type checks and decode validation. |
+| `observation_types?` | `readonly ObservationTypeDef<unknown>[]` | Allowlist of observation types; bundled rows must be listed and their content must pass the type's schema. |
+| `concurrency?` | `number` | Blob-read concurrency. Default 4. |
+| `verifier?` | `BundleVerifier` | When set, the manifest MUST carry a signature and it must verify. |
+
+### `VerifiedBundle<M>`
+
+`{ root, manifest: BundleManifest<M>, backend: Backend }` — branded; only `open_bundle` can produce one. `backend` is a file backend rooted at the bundle directory, ready for `apply_bundle`.
+
+### `BundleStoreSpec`
+
+```typescript
+type BundleStoreSpec = { readonly id: string; readonly codec: { content_type: ContentType; decode: (bytes: Uint8Array) => Promise<unknown> } };
+```
+
+The slice of a `StoreDefinition` verification needs. Any `StoreDefinition<Id, T>` is assignable — the value type is erased because verification only proves the stored bytes decode.
+
+## Apply
+
+### `apply_bundle`
+
+```ts nocheck
+apply_bundle(bundle: VerifiedBundle<unknown>, dest: Backend, opts?: ApplyBundleOpts): Promise<Result<ApplySummary, CorpusError>>
+```
+
+Copy the verified bundle into `dest` through `copy()`. Selection is the sorted union of manifest store keys and `observations.source_stores` (annotation-only stores included), narrowed to `opts.stores` when given. `observations: true` reaches `copy()` only when the manifest carries observations touching a selected store — snapshot-only bundles apply to destinations without `apply_batch`.
+
+`ApplyBundleOpts`: `stores?` (subset; a stray id is `invalid_config`), `concurrency?` (default 4), `batch?` (force per-version path with `false`; default true), `batch_size?` (versions per `apply_batch` chunk; default 100), `on_progress?` (receives every `copy()` progress event unchanged).
+
+Errors: `invalid_config`, any `copy()` error. See [Copy](/corpus/api/copy/).
+
+### `ApplySummary` / `StoreApplyStats`
+
+```typescript
+type ApplySummary = { bundle_id: string; stores: Record<string, StoreApplyStats>; data_objects_copied: number; bytes_copied: number };
+type StoreApplyStats = { versions_copied: number; versions_skipped: number; observations_copied: number; observations_skipped: number };
+```
+
+`bytes_copied` counts literal stored bytes (post-encode) across every store. A selected store producing no `store_done` reports zeros.
+
+## Transport
+
+### `BundleTransport`
+
+```typescript
+import type { BundleOutcome, BundleRef } from "@f0rbit/corpus/bundle";
+
+type BundleTransport = {
+  send: (bundle_root: string) => Promise<Result<BundleRef, CorpusError>>;
+  list_pending: () => Promise<Result<BundleRef[], CorpusError>>;
+  locate: (ref: BundleRef) => Promise<Result<string, CorpusError>>;
+  ack: (ref: BundleRef, outcome: BundleOutcome) => Promise<Result<void, CorpusError>>;
+};
+```
+
+The handoff port. Contract: `send` is idempotent (an id already pending or acked stays put); `list_pending` is sorted by `created_at` then ref; `locate` covers pending refs only; `ack` is idempotent and keeps the FIRST outcome — an unknown or invalid ref is `bundle_not_found`, never a config error.
+
+### `BundleRef` / `to_bundle_ref` / `PendingRef` / `compare_pending`
+
+`BundleRef` — a branded `bundle_id` string (time-sortable, spool-directory-safe). `to_bundle_ref(id)` validates a raw id against `bundle_id_schema` — failure is `bundle_not_found` (an unformattable id can never exist in any queue), never a config error. `PendingRef` is `{ created_at: string; ref: BundleRef }`; `compare_pending` orders by `created_at`, then ref, both in code-unit order (plain `<`/`>` — never `localeCompare`).
+
+### `BundleOutcome`
+
+```typescript
+type BundleOutcome = { kind: "done" } | { kind: "rejected"; reason: BundleRejectReason; message: string };
+```
+
+How a bundle's handoff ended. `outcome_schema` is its Zod mirror (spool round-trips it through `.ack.json`).
+
+### `create_memory_transport`
+
+```ts nocheck
+create_memory_transport(): MemoryTransport
+```
+
+In-memory transport: the queue lives in closure maps; `acked` maps retired refs to their first outcome.
+
+## Spool
+
+### `create_local_spool_transport`
+
+```ts nocheck
+create_local_spool_transport(opts: { root: string; clock?: () => Date }): BundleTransport
+```
+
+Maildir-style filesystem queue at `<root>/{tmp,inbox,done,rejected}`. Directories are created on demand; the root need not exist. `send` reads the manifest for the id, skips if the id is already pending or acked, copies into `tmp/` **dereferencing symlinks** (self-contained inbox copy), and atomically renames into `inbox/` — a lost rename race is an idempotent no-op. `ack` writes `.ack.json` inside the bundle directory (the outcome record and the state transition land in one atomic rename) and renames into `done/` or `rejected/`; acking an already-settled ref is a no-op. **One consumer per spool** — no cross-process locking.
+
+### `recover_spool`
+
+```ts nocheck
+recover_spool(root: string): Promise<Result<{ removed: number }, CorpusError>>
+```
+
+Startup sweep of `<root>/tmp/`: removes staging a crashed `send` left behind. A missing `tmp/` is `{ removed: 0 }`. Do not run concurrently with a live send.
+
+### `prune_spool`
+
+```ts nocheck
+prune_spool(opts: { root: string; older_than_ms: number; clock?: () => Date }): Promise<Result<{ pruned: number; skipped: number }, CorpusError>>
+```
+
+Delete `done/` entries whose recorded `acked_at` (read from `.ack.json`, **never** mtime) is at least `older_than_ms` old. Entries with a missing or unparsable `.ack.json` count as `skipped` and are kept. `older_than_ms < 0` is `invalid_config`. `inbox/`, `rejected/`, `tmp/` are never touched.
+
+### `ack_record_schema`
+
+Zod schema of the `.ack.json` record: `{ outcome, acked_at }`.
+
+## Drain
+
+### `drain`
+
+```ts nocheck
+drain<M, E = never>(transport: BundleTransport, dest: Backend, opts: DrainOpts<M, E>): Promise<Result<DrainSummary, CorpusError | E>>
+```
+
+The importer loop. For each pending ref in `list_pending` order: `locate` → `open_bundle` → `apply_bundle` → `on_applied` → `ack(done)`. A `bundle_rejected` verification error acks `rejected` (reason + message) and the loop continues; **any other error kind stops the drain with no ack** — the bundle stays pending and is retried, so `on_applied` must be idempotent. `limit` (integer ≥ 1) bounds the number of bundles processed; an invalid `limit` is `invalid_config` before the transport is touched.
+
+`DrainOpts<M, E>`: `open` (forwarded to every `open_bundle`), `apply?` (`ApplyBundleOpts` without `stores` — a drain applies whole bundles), `on_applied?` (`(bundle: VerifiedBundle<M>, summary: ApplySummary) => Promise<Result<void, E>>`), `limit?`.
+
+`DrainSummary`: `{ applied: { ref, summary }[]; rejected: { ref, reason, message }[] }` — both in processing order. (Internally the loop classifies errors with `rejection_of`, exhaustive over `CorpusError`: only `bundle_rejected` retires a bundle.)
+
+## Signing
+
+### `BundleSigner` / `BundleVerifier` / `BundleSignature`
+
+```typescript
+type BundleSignature = { alg: string; key_id: string; value: string };
+type BundleSigner = { sign: (payload: Uint8Array) => Promise<Result<BundleSignature, CorpusError>> };
+type BundleVerifier = { verify: (payload: Uint8Array, signature: BundleSignature) => Promise<Result<void, CorpusError>> };
+```
+
+`build_bundle` passes the signing payload — canonical JSON of the manifest with `signature` stripped, UTF-8 encoded. A custom verifier should return `bundle_rejected("signature_invalid")` for authenticity failures (so a drain acks rejected, not retried); infrastructure errors may return any other kind (stops the drain, no ack).
+
+### `ED25519_ALG`
+
+```typescript
+const ED25519_ALG = "ed25519";
+```
+
+The `signature.alg` label used by the built-in signer and verifier.
+
+### `ed25519_signer`
+
+```ts nocheck
+ed25519_signer({ key: CryptoKey; key_id: string }): BundleSigner
+```
+
+Ed25519 over `crypto.subtle`. An empty `key_id` or a WebCrypto rejection (wrong key usage, non-Ed25519 key, unsupported runtime) is `invalid_config` — caller configuration, not a bundle defect. The signature value is base64.
+
+### `ed25519_verifier`
+
+```ts nocheck
+ed25519_verifier({ keys: Readonly<Record<string, CryptoKey>> }): BundleVerifier
+```
+
+`keys` maps trusted `key_id`s to public keys (looked up with `Object.hasOwn`, so prototype keys are never trusted). EVERY failure — foreign `alg`, unknown `key_id`, a value that is not an Ed25519-length (86-char `==`-terminated) base64 string, and a failed or rejected `crypto.subtle.verify` — is `signature_invalid` naming the failed check and the key id, **never** the signature value or key material.
+
+### `import_ed25519_public_key` / `import_ed25519_private_key`
+
+```ts nocheck
+import_ed25519_public_key(raw_base64: string): Promise<Result<CryptoKey, CorpusError>>   // for ed25519_verifier
+import_ed25519_private_key(pkcs8_base64: string): Promise<Result<CryptoKey, CorpusError>> // for ed25519_signer
+```
+
+Import from base64 — the formats `crypto.subtle.exportKey("raw", publicKey)` and `exportKey("pkcs8", privateKey)` produce. Bad base64 or a rejected import is `invalid_config` **without echoing the input**.
+
+## Bundle reject reasons
+
+`BundleRejectReason` (and the `BUNDLE_REJECT_REASONS` array) come from the **main barrel** (`@f0rbit/corpus`). Every rejection surfaces as `kind: "bundle_rejected"` with one of these 19 `reason` values:
+
+| Reason | When |
+| --- | --- |
+| `manifest_missing` | No `manifest.json` at the bundle root. |
+| `manifest_invalid` | The manifest is unreadable, malformed, or fails the manifest schema (including a signed re-validation failure). |
+| `unsupported_format` | Foreign `format` or a numeric `format_version` other than 1. |
+| `meta_invalid` | `meta` fails the consumer's `meta_schema` at open time. |
+| `undeclared_store` | A store exists on disk but is not in the manifest; or a manifest store / `observations.source_stores` entry is not in the `stores` allowlist. |
+| `missing_store` | The manifest lists a store that is not on disk. |
+| `store_mismatch` | A snapshot claims a different `store_id` than the one it is listed under. |
+| `data_key_invalid` | A snapshot's `data_key` is not the default `store_id/content_hash` layout. |
+| `count_mismatch` | Recomputed snapshot count for a store differs from `snapshot_count`. |
+| `digest_mismatch` | Recomputed store digest differs from the manifest digest. |
+| `blob_missing` | A listed snapshot's blob bytes are missing (`not_found` from the data layer). |
+| `blob_hash_mismatch` | A blob re-hashes to something other than its `content_hash`. |
+| `decode_failed` | With a store spec: the snapshot's `content_type` differs from the spec's, or the codec fails to decode the bytes. |
+| `observation_invalid` | A bundled row's id fails `observation_id_schema`; or, with `observation_types`: an unlisted type, non-JSON content, or content failing the type's schema. |
+| `observation_source_invalid` | A row's `source_store_id` is not in the manifest's `source_stores`. |
+| `observation_count_mismatch` | Recomputed observation count differs from `observations.count`. |
+| `observation_digest_mismatch` | Recomputed observation digest differs from `observations.digest`. |
+| `signature_missing` | A `verifier` is provided but the manifest carries no signature. |
+| `signature_invalid` | The verifier rejects: unsupported `alg`, untrusted `key_id`, malformed value, or a failed cryptographic check. |
+
+Transient filesystem failures (an `EACCES` read surfacing as `storage_error`) are **not** rejections — they propagate unchanged so an importer loop retries instead of acking.

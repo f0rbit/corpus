@@ -49,7 +49,7 @@ If you interrupt a clone mid-run (Ctrl+C), the next `corpus clone` invocation re
 Remote-to-remote (prod→staging, staging→file→prod) is not yet supported. File-to-remote (local→prod push) is deferred to a future version.
 
 **Scope:**
-- Clones snapshots (versions + data) only. **Observations are not copied** in v1.
+- Clones snapshots (versions + data) only. **Observations are not copied** by the CLI — see [Observations exclusion](#observations-exclusion).
 - Copies all tags and parent references verbatim from the source.
 - Does not modify the source in any way (read-only).
 
@@ -107,9 +107,11 @@ Increase concurrency for faster transfers, but be mindful of:
 
 ## Observations exclusion
 
-Observations (typed annotations on snapshots) are **not copied** in v1. Only snapshot metadata and data transfer. A future version will add `--include-observations` to copy the observation graph.
+Observations (typed annotations on snapshots) are **not copied** by the CLI. Only snapshot metadata and data transfer; there is no `--include-observations` flag.
 
-If your snapshots carry observations in production, they won't appear in the cloned local copy. The `corpus show --observations` command will show no results on cloned versions.
+The library API does copy them: `copy(source, dest, { observations: true })` transfers each store's observation rows **verbatim** (id and `created_at` preserved) through the destination's `apply_batch`, skipping rows already present with identical content. It requires an observations client on both backends and `apply_batch` on the destination, so it works with the file, memory, Cloudflare and layered backends — not the remote backend. See [Copy](/corpus/api/copy/) for the full semantics.
+
+If your snapshots carry observations in production and you clone with the CLI, they won't appear in the cloned copy. The `corpus show --observations` command will show no results on cloned versions.
 
 ## Data key aliasing caveat
 

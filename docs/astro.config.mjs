@@ -43,6 +43,7 @@ export default defineConfig({
             { label: 'Transactions', slug: 'guides/transactions' },
             { label: 'Version Sets', slug: 'guides/version-sets' },
             { label: 'Pipeline Templates', slug: 'guides/pipeline-templates' },
+            { label: 'Bundles', slug: 'guides/bundles' },
             { label: 'Testing Patterns', slug: 'guides/testing' },
           ],
         },
@@ -95,6 +96,14 @@ export default defineConfig({
         {
           label: 'Utilities',
           slug: 'api/utilities',
+        },
+        {
+          label: 'Copy',
+          slug: 'api/copy',
+        },
+        {
+          label: 'Bundle',
+          slug: 'api/bundle',
         },
       ],
     }),
