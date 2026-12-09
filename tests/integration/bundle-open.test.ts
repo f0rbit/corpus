@@ -458,6 +458,12 @@ const CASES: Record<MatrixReason, Variant[]> = {
 	],
 	observation_invalid: [
 		{
+			name: "unparsable row created_at",
+			corrupt: edit_observation_row((row) => {
+				Object.assign(row, { created_at: "garbage" });
+			}),
+		},
+		{
 			name: "raw row id not matching observation_id_schema",
 			corrupt: edit_observation_row((row) => {
 				row.id = "bad id";
@@ -506,6 +512,12 @@ const CASES: Record<MatrixReason, Variant[]> = {
 			name: "edited row confidence",
 			corrupt: edit_observation_row((row) => {
 				row.confidence = 0.9;
+			}),
+		},
+		{
+			name: "row id key lost (section cannot be canonicalised)",
+			corrupt: edit_observation_row((row) => {
+				Reflect.deleteProperty(row, "id");
 			}),
 		},
 	],

@@ -105,6 +105,17 @@ const has_errno_code = (start: unknown): boolean => {
  * file-read failures with `observations.query_rows` — no message matching.
  */
 const classify_bundle_read = (error: CorpusError, at?: { store_id?: string; version?: string }): CorpusError => {
+	// A `validation_error` out of a section computation is `canonical_json`
+	// refusing corrupt content (e.g. a bit-flipped key leaving a row field
+	// undefined) — the section cannot be canonicalised, so it cannot match.
+	if (error.kind === "validation_error") {
+		return at
+			? bundle_rejected("digest_mismatch", `store ${at.store_id ?? ""}: ${error.message}`, at)
+			: bundle_rejected(
+					"observation_digest_mismatch",
+					`bundled observations are not canonicalisable: ${error.message}`,
+				);
+	}
 	if (error.kind !== "storage_error" || has_errno_code(error.cause)) return error;
 	if (error.operation === "observations.query_rows") {
 		return bundle_rejected(
