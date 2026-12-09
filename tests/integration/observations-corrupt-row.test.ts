@@ -116,6 +116,24 @@ describe("observations — corrupt stored row (client decode)", () => {
 		}
 	});
 
+	it("a row with an unparsable created_at is an error event, not an Invalid Date", async () => {
+		await seed_observation();
+		const obs_path = join(test_dir, "_observations.json");
+		const rows: ObservationRow[] = observation_row_schema.array().parse(JSON.parse(await readFile(obs_path, "utf8")));
+		const bad_row = make_row({ id: "obs_bad_date", content: JSON.stringify({ value: "x" }), created_at: "garbage" });
+		await writeFile(obs_path, JSON.stringify([bad_row, ...rows]));
+
+		const events: CorpusEvent[] = [];
+		const backend = create_file_backend({ base_path: test_dir, on_event: (e) => events.push(e) });
+		const collected: string[] = [];
+		for await (const obs of require_observations(backend).query()) collected.push(obs.id);
+		expect(collected).not.toContain("obs_bad_date");
+		expect(error_events(events)).toHaveLength(1);
+
+		const got = await require_observations(backend).get("obs_bad_date");
+		expect(got.ok).toBe(false);
+	});
+
 	it("healthy rows and healthy stores are unaffected", async () => {
 		await seed_observation();
 		const backend = create_file_backend({ base_path: test_dir });
