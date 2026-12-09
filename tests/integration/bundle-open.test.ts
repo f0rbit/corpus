@@ -6,7 +6,7 @@
  * corrupts it on disk through node:fs.
  */
 
-import { mkdir, readdir, readFile, rm, unlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readdir, readFile, rm, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
 import { z } from "zod";
@@ -60,7 +60,7 @@ const DEFAULT_FIXTURE: FixtureOpts = {
 	observations: [{ id: "obs_o1", type: "note", content: { text: "hi" }, source_index: 0 }],
 };
 
-type StoredMeta = { store_id: string; version: string; data_key: string; tags?: string[] };
+type StoredMeta = { store_id: string; version: string; data_key: string; tags?: string[]; created_at?: string };
 type StoredMetaDoc = Array<[string, StoredMeta]>;
 type StoredObsRow = { id: string; type: string; source_store_id: string; content: string; confidence: number | null };
 type ManifestDoc = {
@@ -125,6 +125,27 @@ const expect_rejected = async (
 	expect(result.error.reason).toBe(reason);
 	if (at?.store_id) expect(result.error.store_id).toBe(at.store_id);
 	if (at?.version) expect(result.error.version).toBe(at.version);
+};
+
+/**
+ * Bundled-content corruption (corrupt `_observations.json`, a row the
+ * observations client cannot decode, a corrupt store `_meta.json`) is
+ * classified by `open_bundle` into a `bundle_rejected` reason so `drain`
+ * acks the bundle; only genuine filesystem errors (errno-style codes)
+ * surface as `storage_error` and stay transient.
+ */
+const expect_storage_error = async (dir: string, opts: RejectOpts & { operation?: string } = {}): Promise<void> => {
+	const result = await open_bundle(dir, {
+		meta_schema: META_SCHEMA,
+		...(opts.stores && { stores: opts.stores }),
+		...(opts.observation_types && { observation_types: opts.observation_types }),
+	});
+	expect(result.ok).toBe(false);
+	if (result.ok) throw new Error("expected storage_error, bundle verified");
+	expect(result.error.kind).toBe("storage_error");
+	if (result.error.kind === "storage_error" && opts.operation) {
+		expect(result.error.operation).toBe(opts.operation);
+	}
 };
 
 const open_ok = async (dir: string, opts: RejectOpts = {}) => {
@@ -193,13 +214,12 @@ describe("open_bundle", () => {
 		}
 	});
 
-	test("corrupt _observations.json with a zero-count manifest is inert", async () => {
+	test("corrupt _observations.json with a zero-count manifest is a rejection, not inert", async () => {
 		const dir = await make_tmp_dir("bundle-open");
 		try {
 			await write_fixture_bundle(dir, { ...DEFAULT_FIXTURE, observations: [] });
 			await writeFile(observations_path(dir), "{junk");
-			const bundle = await open_ok(dir);
-			expect(bundle.manifest.observations.count).toBe(0);
+			await expect_rejected(dir, "observation_digest_mismatch", {});
 		} finally {
 			await remove_tmp_dir(dir);
 		}
@@ -372,6 +392,13 @@ const CASES: Record<MatrixReason, Variant[]> = {
 			}),
 			at_store: "posts",
 		},
+		{
+			name: "unparsable created_at in _meta.json",
+			corrupt: edit_snapshot_meta("posts", posts_first, (meta) => {
+				meta.created_at = "not-a-date";
+			}),
+			at_store: "posts",
+		},
 	],
 	blob_missing: [
 		{
@@ -454,13 +481,6 @@ const CASES: Record<MatrixReason, Variant[]> = {
 			observation_types: [NOTE_TYPE],
 			at_store: "posts",
 		},
-		{
-			name: "content is not valid JSON",
-			corrupt: edit_observation_row((row) => {
-				row.content = "{not json";
-			}),
-			observation_types: [NOTE_TYPE],
-		},
 	],
 	observation_source_invalid: [
 		{
@@ -479,12 +499,6 @@ const CASES: Record<MatrixReason, Variant[]> = {
 				doc.observations.count += 1;
 				return doc;
 			}),
-		},
-		{
-			name: "corrupt _observations.json reads as empty",
-			corrupt: async (dir) => {
-				await writeFile(observations_path(dir), "{corrupt");
-			},
 		},
 	],
 	observation_digest_mismatch: [
@@ -534,4 +548,69 @@ describe("bundle corruption matrix", () => {
 			});
 		}
 	}
+
+	// Bundled-content corruption classifies as `bundle_rejected` (queue
+	// advances); only genuine filesystem errors stay transient `storage_error`.
+	test("a row whose content is not valid JSON is observation_invalid", async () => {
+		const dir = await make_tmp_dir("bundle-open");
+		try {
+			await write_fixture_bundle(dir, DEFAULT_FIXTURE);
+			await edit_observation_row((row) => {
+				row.content = "{not json";
+			})(dir);
+			await expect_rejected(dir, "observation_invalid", {});
+		} finally {
+			await remove_tmp_dir(dir);
+		}
+	});
+
+	test("corrupt _observations.json is observation_digest_mismatch, not a count mismatch", async () => {
+		const dir = await make_tmp_dir("bundle-open");
+		try {
+			await write_fixture_bundle(dir, DEFAULT_FIXTURE);
+			await writeFile(observations_path(dir), "{corrupt");
+			await expect_rejected(dir, "observation_digest_mismatch", {});
+		} finally {
+			await remove_tmp_dir(dir);
+		}
+	});
+
+	test("malformed store _meta.json is digest_mismatch for that store", async () => {
+		const dir = await make_tmp_dir("bundle-open");
+		try {
+			await write_fixture_bundle(dir, DEFAULT_FIXTURE);
+			await writeFile(store_meta_path(dir, "posts"), "{corrupt");
+			await expect_rejected(dir, "digest_mismatch", {}, { store_id: "posts" });
+		} finally {
+			await remove_tmp_dir(dir);
+		}
+	});
+
+	// Root bypasses file permissions, so chmod 000 would not make the file
+	// unreadable — skip there; on any normal user these exercise the
+	// errno-code path staying transient.
+	test.skipIf(process.getuid?.() === 0)("unreadable _meta.json (chmod 000) is a transient storage_error", async () => {
+		const dir = await make_tmp_dir("bundle-open");
+		try {
+			await write_fixture_bundle(dir, DEFAULT_FIXTURE);
+			await chmod(store_meta_path(dir, "posts"), 0o000);
+			await expect_storage_error(dir, { operation: "metadata.list_stores" });
+		} finally {
+			await remove_tmp_dir(dir);
+		}
+	});
+
+	test.skipIf(process.getuid?.() === 0)(
+		"unreadable _observations.json (chmod 000) is a transient storage_error",
+		async () => {
+			const dir = await make_tmp_dir("bundle-open");
+			try {
+				await write_fixture_bundle(dir, DEFAULT_FIXTURE);
+				await chmod(observations_path(dir), 0o000);
+				await expect_storage_error(dir, { operation: "observations.query_rows" });
+			} finally {
+				await remove_tmp_dir(dir);
+			}
+		},
+	);
 });

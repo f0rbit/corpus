@@ -39,3 +39,14 @@ export {
 export { create_local_spool_transport, recover_spool, prune_spool, ack_record_schema } from "./bundle/spool.js";
 
 export { drain, type DrainOpts, type DrainSummary } from "./bundle/drain.js";
+
+export {
+	ed25519_signer,
+	ed25519_verifier,
+	import_ed25519_public_key,
+	import_ed25519_private_key,
+	ED25519_ALG,
+	type BundleSigner,
+	type BundleVerifier,
+	type BundleSignature,
+} from "./bundle/sign.js";

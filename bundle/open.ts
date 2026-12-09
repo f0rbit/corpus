@@ -25,13 +25,21 @@ import {
 	type RawBundleManifest,
 } from "./manifest.js";
 import type { BundleStoreSpec, VerifiedBundle } from "./types.js";
+import type { BundleVerifier } from "./sign.js";
+import { signing_payload } from "./manifest.js";
 
 /**
  * Options for {@link open_bundle}. `meta_schema` is required (D8) and
  * validates the manifest's `meta` at open time. `stores` and
  * `observation_types` are optional allowlists that additionally pin store
- * codecs and observation content shapes. A `verifier` slot lands in phase 4
- * (AD-3 step 2).
+ * codecs and observation content shapes. When a `verifier` is set, the
+ * manifest MUST carry a `signature` (`signature_missing`) and it must
+ * verify against `signing_payload(manifest)` (`signature_invalid`,
+ * AD-3 step 2) — the check runs after `meta_invalid` and before any data
+ * is read. A custom verifier should return
+ * `bundle_rejected("signature_invalid")` for authenticity failures so a
+ * `drain` acks the bundle as rejected rather than retrying it. Without a
+ * verifier a `signature` (present or absent) is ignored.
  * @category Bundle
  * @group Bundle
  */
@@ -40,6 +48,7 @@ export type OpenBundleOpts<M> = {
 	stores?: readonly BundleStoreSpec[];
 	observation_types?: readonly ObservationTypeDef<unknown>[];
 	concurrency?: number;
+	verifier?: BundleVerifier;
 };
 
 /**
@@ -49,17 +58,94 @@ const DEFAULT_CONCURRENCY = 4;
 
 const to_message = (cause: unknown): string => (cause instanceof Error ? cause.message : String(cause));
 
+/** Deepest cause-chain walk — no real filesystem error nests deeper. */
+const MAX_CAUSE_DEPTH = 8;
+
+const ERRNO_CODE = /^[A-Z][A-Z0-9_]+$/;
+
+/**
+ * True when any Error in the cause chain carries an errno-style string
+ * `code` (EACCES, EIO, EMFILE, …; Node's ERR_-prefixed internal codes also
+ * match). Structural, not message-based: Zod errors carry no top-level
+ * `code` (their issue codes are lowercase and live on `issues[]`), and
+ * SyntaxError carries none, so a chain of pure parse/schema failures is
+ * classified as content corruption.
+ */
+const has_errno_code = (start: unknown): boolean => {
+	let node: unknown = start;
+	for (let depth = 0; depth < MAX_CAUSE_DEPTH; depth += 1) {
+		if (typeof node !== "object" || node === null) return false;
+		if (node instanceof Error && "code" in node && typeof node.code === "string" && ERRNO_CODE.test(node.code)) {
+			return true;
+		}
+		if (!("cause" in node)) return false;
+		node = node.cause;
+	}
+	return false;
+};
+
+/**
+ * Classify a failed read of the bundle's own backend. A genuine filesystem
+ * error (errno-style `code` anywhere in the cause chain) propagates
+ * unchanged as `storage_error` — transient, so `drain` retries it and never
+ * acks the bundle. Content corruption — a JSON parse or schema failure in a
+ * bundled support file, or an observation row whose stored content does not
+ * decode — is a bundled defect, so it becomes `bundle_rejected` and drain
+ * acks the bundle instead of blocking the queue forever:
+ *
+ * - corrupt store `_meta.json` → `digest_mismatch` (store-scoped when the
+ *   failing store is known): the store section cannot be honestly
+ *   recomputed, so it cannot match the manifest;
+ * - corrupt `_observations.json` → `observation_digest_mismatch` (same
+ *   argument for the observations section);
+ * - an undecodable observation row → `observation_invalid`.
+ *
+ * The row-vs-file split is structural: the observations client tags
+ * row-decode failures with the query operation (`observations.query`) and
+ * file-read failures with `observations.query_rows` — no message matching.
+ */
+const classify_bundle_read = (error: CorpusError, at?: { store_id?: string; version?: string }): CorpusError => {
+	if (error.kind !== "storage_error" || has_errno_code(error.cause)) return error;
+	if (error.operation === "observations.query_rows") {
+		return bundle_rejected(
+			"observation_digest_mismatch",
+			`bundled _observations.json is unreadable or corrupt: ${to_message(error.cause)}`,
+		);
+	}
+	if (error.operation.startsWith("observations.")) {
+		return bundle_rejected(
+			"observation_invalid",
+			`bundled observation row could not be decoded: ${to_message(error.cause)}`,
+		);
+	}
+	const where = at?.store_id ? `store ${at.store_id}: ` : "";
+	return bundle_rejected(
+		"digest_mismatch",
+		`${where}bundled store metadata is unreadable or corrupt: ${to_message(error.cause)}`,
+		at,
+	);
+};
+
 /**
  * AD-3 step 3: on-disk store set must equal the manifest's store set, and
  * with an allowlist, every manifest store and every
  * `observations.source_stores` entry must be a listed spec id.
+ *
+ * Returns `false` when the enumeration itself stopped on corrupt bundled
+ * content: a set comparison over an enumeration that ended early is
+ * meaningless, so it is skipped and step 4 re-derives the failing store by
+ * id (its `metadata.list` fails there with the store known, classified via
+ * {@link classify_bundle_read}). An on-disk corrupt store outside the
+ * manifest then goes unnoticed — exactly as it did when unreadable support
+ * files read as empty. A filesystem-level listing failure still propagates
+ * as `storage_error`.
  */
 const verify_store_sets = async (
 	backend: Backend,
 	manifest: RawBundleManifest,
 	tracker: ErrorTracker,
 	specs?: readonly BundleStoreSpec[],
-): Promise<Result<void, CorpusError>> => {
+): Promise<Result<boolean, CorpusError>> => {
 	if (!backend.metadata.list_stores) {
 		return err({
 			kind: "invalid_config",
@@ -67,7 +153,10 @@ const verify_store_sets = async (
 		});
 	}
 	const listed = await collect_listing(tracker, backend.metadata.list_stores());
-	if (!listed.ok) return listed;
+	if (!listed.ok) {
+		if (listed.error.kind === "storage_error" && !has_errno_code(listed.error.cause)) return ok(false);
+		return listed;
+	}
 	const on_disk = new Set(listed.value);
 	const manifest_ids = new Set(Object.keys(manifest.stores));
 	for (const store_id of [...on_disk].toSorted()) {
@@ -86,7 +175,7 @@ const verify_store_sets = async (
 			);
 		}
 	}
-	if (!specs) return ok(undefined);
+	if (!specs) return ok(true);
 	const spec_ids = new Set(specs.map((spec) => spec.id));
 	const allowed = [...manifest_ids, ...manifest.observations.source_stores].toSorted();
 	for (const store_id of allowed) {
@@ -94,7 +183,7 @@ const verify_store_sets = async (
 			return err(bundle_rejected("undeclared_store", `store ${store_id} is not in the store allowlist`, { store_id }));
 		}
 	}
-	return ok(undefined);
+	return ok(true);
 };
 
 /** One verified store: its id and the metas the digest was computed over. */
@@ -104,6 +193,9 @@ type VerifiedStore = { store_id: string; metas: SnapshotMeta[] };
  * AD-3 step 4: per store (sorted), one `metadata.list` through
  * `compute_store_section`; snapshot invariants first, then count and
  * digest against the manifest.
+ *
+ * A corrupt bundled `created_at` is rejected by the file backend's schema on
+ * read, and classified by {@link classify_bundle_read}.
  */
 const verify_store_sections = async (
 	backend: Backend,
@@ -114,7 +206,7 @@ const verify_store_sections = async (
 	const entries = Object.entries(manifest.stores).toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
 	for (const [store_id, recorded] of entries) {
 		const section = await compute_store_section(backend, store_id, tracker);
-		if (!section.ok) return section;
+		if (!section.ok) return err(classify_bundle_read(section.error, { store_id }));
 		const invariants = check_snapshot_invariants(store_id, section.value.metas);
 		if (!invariants.ok) return invariants;
 		if (section.value.snapshot_count !== recorded.snapshot_count) {
@@ -277,16 +369,12 @@ const verify_observations = async (
 	tracker: ErrorTracker,
 	type_defs?: readonly ObservationTypeDef<unknown>[],
 ): Promise<Result<void, CorpusError>> => {
-	const wrapped = await try_catch_async(
-		() => compute_observations_section(backend, tracker),
-		// The only throw path from here is a hostile row whose `content` is not
-		// JSON (`row_to_observation` parses it) — a bundled-observation defect.
-		(cause) =>
-			bundle_rejected("observation_invalid", `bundled observation rows could not be read: ${to_message(cause)}`),
-	);
-	if (!wrapped.ok) return wrapped;
-	const computed = wrapped.value;
-	if (!computed.ok) return computed;
+	// Corrupt bundled observation content surfaces here as a storage_error
+	// event from the backend's observations client (collect_listing records
+	// it); classify_bundle_read turns content corruption into a rejection and
+	// lets genuine filesystem errors through as transient.
+	const computed = await compute_observations_section(backend, tracker);
+	if (!computed.ok) return err(classify_bundle_read(computed.error));
 	const { section, rows } = computed.value;
 	const ids = check_observation_ids(rows);
 	if (!ids.ok) return ids;
@@ -333,8 +421,8 @@ const verify_observations = async (
  * a file backend rooted at `root`, ready for `apply_bundle`. Every AD-3
  * check runs before anything is written (nothing ever is); the first
  * failing check rejects the bundle with a `bundle_rejected` error whose
- * `reason` is one of `BUNDLE_REJECT_REASONS`. `signature_*` reasons are
- * reserved for phase 4's verifier.
+ * `reason` is one of `BUNDLE_REJECT_REASONS`. With a `verifier`, the
+ * signature is checked (step 2) before any data read.
  * @category Bundle
  * @group Bundle
  *
@@ -356,6 +444,17 @@ export const open_bundle = async <M>(
 	if (!manifest.ok) return manifest;
 	const meta = opts.meta_schema.safeParse(manifest.value.meta);
 	if (!meta.success) return err(bundle_rejected("meta_invalid", meta.error.message));
+
+	if (opts.verifier) {
+		const signature = manifest.value.signature;
+		if (!signature) {
+			return err(bundle_rejected("signature_missing", "verifier provided but manifest carries no signature"));
+		}
+		const payload = signing_payload(manifest.value);
+		if (!payload.ok) return payload;
+		const verified = await opts.verifier.verify(payload.value, signature);
+		if (!verified.ok) return verified;
+	}
 
 	const { on_event, tracker } = with_error_tracking();
 	const backend = create_file_backend({ base_path: root, on_event });

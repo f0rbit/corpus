@@ -23,7 +23,9 @@ import {
 	system_clock,
 } from "./manifest.js";
 import type { RawBundleManifest } from "./manifest.js";
+import { signing_payload } from "./manifest.js";
 import type { BuiltBundle } from "./types.js";
+import type { BundleSigner } from "./sign.js";
 
 /**
  * Options for {@link build_bundle}.
@@ -48,6 +50,16 @@ export type BuildBundleOpts<M, E> = {
 	clock?: () => Date;
 	/** Explicit bundle id; must match `bundle_id_schema`. Defaults to `generate_bundle_id(clock())`. */
 	bundle_id?: string;
+	/**
+	 * Signs the manifest (AD-9) after schema validation: the signer
+	 * receives `signing_payload(manifest)` (canonical JSON without
+	 * `signature`); the returned signature is spliced in, the signed
+	 * manifest is re-validated against `bundle_manifest_schema`, and that
+	 * document is written canonically. A signer error fails the build with
+	 * the ORIGINAL error (staging cleaned). Receivers verify with an
+	 * `open_bundle` `verifier`.
+	 */
+	signer?: BundleSigner;
 };
 
 const meta_error = (cause: unknown, detail: string): CorpusError => ({
@@ -109,10 +121,31 @@ const stage = async (staging: string): Promise<Result<void, CorpusError>> => {
 };
 
 /**
+ * AD-9 signing: sign `signing_payload` of the schema-valid unsigned
+ * manifest, splice the signature in, and re-validate the signed document
+ * against `bundle_manifest_schema` so the written manifest is guaranteed
+ * schema-valid.
+ */
+const signed_manifest = async (
+	valid: RawBundleManifest,
+	signer: BundleSigner,
+): Promise<Result<RawBundleManifest, CorpusError>> => {
+	const payload = signing_payload(valid);
+	if (!payload.ok) return err(payload.error);
+	const signature = await signer.sign(payload.value);
+	if (!signature.ok) return err(signature.error);
+	const revalidated = bundle_manifest_schema.safeParse({ ...valid, signature: signature.value });
+	return revalidated.success
+		? ok(revalidated.data)
+		: err(bundle_rejected("manifest_invalid", revalidated.error.message));
+};
+
+/**
  * Build a bundle at `root` (AD-6). The build stages into `<root>.building`,
  * hands the staging backend to `fill`, derives the manifest content from the
  * staged backend, checks the bundle invariants (default data-key layout,
- * store claiming, observation ids), writes `manifest.json`, and renames the
+ * store claiming, observation ids), optionally signs the manifest (AD-9,
+ * `signer`), writes `manifest.json`, and renames the
  * staging tree onto `root` — a failed build never leaves a half-written
  * bundle at `root`. Any failure after staging starts removes `.building` and
  * returns the ORIGINAL error; fs failures are `storage_error` with operation
@@ -202,7 +235,10 @@ export async function build_bundle<M, E>(
 	const valid = bundle_manifest_schema.safeParse(manifest);
 	if (!valid.success) return fail(bundle_rejected("manifest_invalid", valid.error.message));
 
-	const canonical = canonical_json(valid.data);
+	const final_manifest = opts.signer ? await signed_manifest(valid.data, opts.signer) : ok(valid.data);
+	if (!final_manifest.ok) return fail(final_manifest.error);
+
+	const canonical = canonical_json(final_manifest.value);
 	if (!canonical.ok) return fail(canonical.error);
 
 	const written = await try_catch_async(
@@ -214,5 +250,5 @@ export async function build_bundle<M, E>(
 	const renamed = await try_catch_async(() => rename(staging, opts.root), storage_error("build_bundle.rename"));
 	if (!renamed.ok) return fail(renamed.error);
 
-	return ok({ root: opts.root, manifest: { ...valid.data, meta: meta.value } });
+	return ok({ root: opts.root, manifest: { ...final_manifest.value, meta: meta.value } });
 }
