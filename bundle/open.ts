@@ -14,16 +14,14 @@ import { binary_codec, compute_hash } from "../utils.js";
 import type { ErrorTracker } from "../listing.js";
 import { collect_listing, with_error_tracking } from "../listing.js";
 import { create_file_backend } from "../backend/file.js";
-import { storage_error } from "../backend/errors.js";
 import { create_store } from "../corpus.js";
 import {
-	MANIFEST_FILE,
 	bundle_rejected,
 	check_observation_ids,
 	check_snapshot_invariants,
 	compute_observations_section,
 	compute_store_section,
-	parse_manifest,
+	read_manifest,
 	type RawBundleManifest,
 } from "./manifest.js";
 import type { BundleStoreSpec, VerifiedBundle } from "./types.js";
@@ -50,29 +48,6 @@ export type OpenBundleOpts<M> = {
 const DEFAULT_CONCURRENCY = 4;
 
 const to_message = (cause: unknown): string => (cause instanceof Error ? cause.message : String(cause));
-
-/**
- * Read and JSON-parse the raw manifest document. A missing
- * `manifest.json` is `manifest_missing`; an unreadable or non-JSON document
- * is `manifest_invalid`.
- */
-const read_raw_manifest = async (root: string): Promise<Result<unknown, CorpusError>> => {
-	const file = Bun.file(`${root}/${MANIFEST_FILE}`);
-	const exists = await try_catch_async(() => file.exists(), storage_error("bundle.manifest.exists"));
-	if (!exists.ok) return exists;
-	if (!exists.value) {
-		return err(bundle_rejected("manifest_missing", `no ${MANIFEST_FILE} at ${root}`));
-	}
-	const text = await try_catch_async(
-		() => file.text(),
-		(cause) => bundle_rejected("manifest_invalid", `unreadable ${MANIFEST_FILE}: ${to_message(cause)}`),
-	);
-	if (!text.ok) return text;
-	return try_catch<unknown, CorpusError>(
-		() => JSON.parse(text.value),
-		(cause) => bundle_rejected("manifest_invalid", `malformed ${MANIFEST_FILE}: ${to_message(cause)}`),
-	);
-};
 
 /**
  * AD-3 step 3: on-disk store set must equal the manifest's store set, and
@@ -188,6 +163,9 @@ const check_blob = async (backend: Backend, work: BlobWork): Promise<Result<void
 	const store = create_store(backend, define_store(work.store_id, binary_codec()));
 	const handle = await store.get_handle_by_meta(work.meta);
 	if (!handle.ok) return err(as_blob_missing(handle.error, at));
+	// handle.bytes() is Result-typed: the data client already maps a rejecting
+	// read (EACCES, EIO, …) to storage_error, which as_blob_missing passes
+	// through unchanged so a transient failure is retried, never ack-rejected.
 	const bytes = await handle.value.handle.bytes();
 	if (!bytes.ok) return err(as_blob_missing(bytes.error, at));
 	const hash = await compute_hash(bytes.value);
@@ -374,9 +352,7 @@ export const open_bundle = async <M>(
 	root: string,
 	opts: OpenBundleOpts<M>,
 ): Promise<Result<VerifiedBundle<M>, CorpusError>> => {
-	const raw = await read_raw_manifest(root);
-	if (!raw.ok) return raw;
-	const manifest = parse_manifest(raw.value);
+	const manifest = await read_manifest(root);
 	if (!manifest.ok) return manifest;
 	const meta = opts.meta_schema.safeParse(manifest.value.meta);
 	if (!meta.success) return err(bundle_rejected("meta_invalid", meta.error.message));

@@ -8,7 +8,11 @@ import { observation_id_schema } from "../observations/utils.js";
 import type { ErrorTracker } from "../listing.js";
 import { collect_listing } from "../listing.js";
 import { compute_hash } from "../utils.js";
+import { try_catch_async, pipe } from "../result.js";
+import { storage_error } from "../backend/errors.js";
 import { z } from "zod/v4";
+
+const to_message = (cause: unknown): string => (cause instanceof Error ? cause.message : String(cause));
 
 /**
  * The manifest file name inside every bundle root.
@@ -210,6 +214,43 @@ export const parse_manifest = (raw: unknown): Result<RawBundleManifest, CorpusEr
 	}
 	const parsed = bundle_manifest_schema.safeParse(raw);
 	return parsed.success ? ok(parsed.data) : err(bundle_rejected("manifest_invalid", parsed.error.message));
+};
+
+/**
+ * Read and parse `manifest.json` at `root`: the raw `JSON.parse` document
+ * flows straight into `parse_manifest` (schema/format checks). A missing
+ * file is `manifest_missing`; an unreadable or malformed document is
+ * `manifest_invalid` with the underlying cause in the message. Transports
+ * use this to read the `bundle_id` off an incoming bundle; `open_bundle`
+ * uses it as step 1.
+ * @category Bundle
+ * @group Bundle
+ *
+ * @example
+ * ```ts
+ * const manifest = await read_manifest(bundle_root)
+ * if (!manifest.ok) return manifest
+ * console.log(manifest.value.bundle_id)
+ * ```
+ */
+export const read_manifest = async (root: string): Promise<Result<RawBundleManifest, CorpusError>> => {
+	const file = Bun.file(`${root}/${MANIFEST_FILE}`);
+	const exists = await try_catch_async(() => file.exists(), storage_error("bundle.manifest.exists"));
+	if (!exists.ok) return exists;
+	if (!exists.value) {
+		return err(bundle_rejected("manifest_missing", `no ${MANIFEST_FILE} at ${root}`));
+	}
+	return pipe(
+		try_catch_async<unknown, CorpusError>(
+			async () => {
+				const parsed: unknown = JSON.parse(await file.text());
+				return parsed;
+			},
+			(cause) => bundle_rejected("manifest_invalid", `unreadable or malformed ${MANIFEST_FILE}: ${to_message(cause)}`),
+		),
+	)
+		.flat_map(parse_manifest)
+		.result();
 };
 
 /**

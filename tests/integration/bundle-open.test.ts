@@ -6,7 +6,7 @@
  * corrupts it on disk through node:fs.
  */
 
-import { readdir, readFile, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
 import { z } from "zod";
@@ -379,6 +379,17 @@ const CASES: Record<MatrixReason, Variant[]> = {
 			corrupt: async (dir, bundle) => {
 				const images = images_snapshot(bundle);
 				await unlink(data_path(dir, "images", images.content_hash));
+			},
+			concurrency: 1,
+			at_store: "images",
+			at_version: (bundle) => images_snapshot(bundle).version,
+		},
+		{
+			name: "data blob replaced by a directory",
+			corrupt: async (dir, bundle) => {
+				const path = data_path(dir, "images", images_snapshot(bundle).content_hash);
+				await rm(path);
+				await mkdir(path);
 			},
 			concurrency: 1,
 			at_store: "images",
