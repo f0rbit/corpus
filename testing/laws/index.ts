@@ -17,3 +17,4 @@ export { round_trip } from "./round-trip.js";
 export { idempotent } from "./idempotent.js";
 export { provider_equivalence, equivalence_command } from "./provider-equivalence.js";
 export { functor, type FunctorLawOpts } from "./functor.js";
+export { apply_idempotent, apply_commutative, replay_rebuilds, type ReplicationLawOpts } from "./replication.js";

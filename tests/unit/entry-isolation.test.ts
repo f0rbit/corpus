@@ -96,7 +96,18 @@ describe("entry isolation (static import walk)", () => {
 		expect(cli_files(graph.files)).toEqual([]);
 	});
 
-	// Phase 4 adds testing/laws/replication.ts (injected laws, no bundle/ import);
-	// the AD-11 clause "replication.ts reaches neither bundle/ nor node:" lands there.
-	test.todo("replication laws (phase 4): testing/laws/replication.ts reaches neither bundle/ nor node:", () => {});
+	// AD-11 laws clause: the replication laws are injected (no bundle/ import,
+	// no node: specifier) and reachable from the main barrel via the testing
+	// namespace's law re-export.
+	test("testing/laws/replication.ts reaches neither bundle/ nor node:", async () => {
+		const graph = await walk_imports(join(src_dir, "testing", "laws", "replication.ts"));
+		expect(bundle_files(graph.files)).toEqual([]);
+		const node_bare = [...graph.bare].filter((spec) => spec.startsWith("node:"));
+		expect(node_bare).toEqual([]);
+	});
+
+	test("index.ts's import graph includes testing/laws/replication.ts", async () => {
+		const graph = await walk_imports(join(src_dir, "index.ts"));
+		expect([...graph.files].some((file) => file.endsWith("testing/laws/replication.ts"))).toBe(true);
+	});
 });

@@ -15,7 +15,7 @@
  * - {@link CORPUS_ERROR_BRAND} / {@link SNAPSHOT_META_BRAND} / {@link BATCH_OP_BRAND} — Brand symbols for corpus types
  * - {@link cover} — Hedgehog-style coverage assertion ({@link cover_property} aliased)
  * - {@link commands} / {@link async_commands} / {@link model_run} / {@link async_model_run} — Typed pin of fast-check's model-based command API
- * - {@link law} — Law helpers namespace: `law.round_trip`, `law.idempotent`, `law.functor`, `law.error_path_exhaustive`, `law.provider_equivalence`, `law.equivalence_command`
+ * - {@link law} — Law helpers namespace: `law.round_trip`, `law.idempotent`, `law.functor`, `law.error_path_exhaustive`, `law.provider_equivalence`, `law.equivalence_command`, `law.apply_idempotent`, `law.apply_commutative`, `law.replay_rebuilds`
  * - {@link ArbBrand} / {@link FailureKey} — Type-level utilities for branded registration
  * - {@link __reset_registry_for_tests} — Clear registries (test-only)
  * - {@link fc} — fast-check as a convenience re-export (consumers don't need separate import)
