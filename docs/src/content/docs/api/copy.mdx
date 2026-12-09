@@ -1,0 +1,98 @@
+---
+title: Copy
+description: copy() — restic-style incremental cross-backend snapshot clone, with optional observation transfer.
+---
+
+`copy(source, dest, opts)` clones the snapshots (metadata + data) of one or more stores from a source `Backend` to a destination `Backend`, transferring only what's missing at the destination. It is the engine behind the CLI's `clone` command and `apply_bundle`. `SnapshotMeta` is copied verbatim — version, timestamps, content hash, data key, parents, tags untouched: a clone is a replica, not a re-ingest. The module is Workers-safe (no Node built-ins).
+
+```typescript
+import { copy, create_memory_backend } from "@f0rbit/corpus";
+import { create_file_backend } from "@f0rbit/corpus/file";
+
+const summary = await copy(create_memory_backend(), create_file_backend({ base_path: "./backup" }), {
+  concurrency: 8,
+  on_progress: (event) => {
+    if (event.type === "store_done") console.log(`${event.store_id}: +${event.versions_copied}`);
+  },
+});
+```
+
+## Skip semantics
+
+- **Version skip is metadata presence.** A version is skipped the moment its metadata already exists at `dest` — snapshots are immutable, so no content comparison is needed.
+- **Blob skip is data-key presence.** A blob is skipped when its `data_key` already exists at `dest` — from a prior run, or because another version in the same run shares the content-addressed key. Concurrent transfers of the same key share one in-flight promise, so a shared key transfers exactly once regardless of `concurrency`.
+- **Data is always written before metadata** for a given version — an interruption never leaves metadata pointing at missing data. Orphan blobs are harmless and self-heal (re-used by the `exists` skip on a later run).
+
+## `CopyOpts`
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `stores?` | `string[]` | Explicit store ids. Omitted ⇒ resolved via `source.metadata.list_stores()`; a source without enumeration is `invalid_config` telling you to pass `stores`. |
+| `tags?` | `string[]` | Only versions carrying ALL of these tags (same semantics as `ListOpts.tags`). With `observations: true`, only rows whose `source_version` is among the listed versions (an SQL-side filter, applied before any storage-level limit). |
+| `after?` | `Date` | Only copy versions whose `created_at` is **strictly after** this instant — **exclusive** (`created_at > after`, mirrored by SQL `gt` in the D1 layer). With `observations: true`, the same `>` applies to the observation query's `created_after`, so snapshots and their observations select against the same clock. For incremental export, set `after` to the previous bundle's max `created_at` (those versions were already exported); the only miss is a write landing in that same millisecond after the previous listing, and passing `after` 1 ms earlier is safe because apply is idempotent. |
+| `before?` | `Date` | Only versions whose `created_at` is **strictly before** this instant — **exclusive** (`created_at < before`). Mirrored by the observation query's `created_before`. |
+| `observations?` | `boolean` | Also copy each store's observation rows — see [Observations](#observations). Default `false`. |
+| `dry_run?` | `boolean` | Preview: destination presence is still checked (so `versions_copied` / `versions_skipped` reflect a real run), but nothing touches `dest.data` and nothing is written — `data_objects_copied` / `data_objects_skipped` / `bytes_copied` stay 0 (unknown, not "zero"). |
+| `concurrency?` | `number` | Max concurrent version-level transfers per store. Default 4. |
+| `batch?` | `boolean` | Use the batched commit path when `dest.apply_batch` exists (default `true`). `false` forces the per-version path — see [Batched path](#batched-path). |
+| `batch_size?` | `number` | Versions per `apply_batch` chunk on the batched path. Default 100. Each chunk is one atomic apply, so the size also bounds redo work after an interruption. |
+| `on_progress?` | `(event: CopyProgressEvent) => void` | The only progress channel. |
+
+## Progress events
+
+`CopyProgressEvent` — `store_start`, `version_copied`, `version_skipped`, `data_copied` (with `bytes`), `data_skipped`, and `store_done` (`{ store_id, versions_copied, versions_skipped, observations?: { copied, skipped } }`). `data_copied` / `data_skipped` fire at most once per distinct `data_key` per run (content-hash dedup). `store_done.observations` is present **only when `observations: true`** — absent (not `undefined`) otherwise, so existing consumers' output is unchanged.
+
+A version-level error short-circuits the rest of that store and is returned as the overall `err()`; the `on_progress` callback is the only channel reporting partial progress made before the failure.
+
+## `CopySummary`
+
+```typescript
+type CopySummary = {
+  stores: string[];
+  versions_copied: number;
+  versions_skipped: number;
+  data_objects_copied: number;
+  data_objects_skipped: number;
+  bytes_copied: number;
+  dry_run: boolean;
+  observations?: { copied: number; skipped: number };
+};
+```
+
+`observations` is present only when `observations: true` (CLI `clone --json` output is unchanged otherwise). In dry-run mode the data-object counts are unconditionally 0 — never print or imply them.
+
+## Batched path
+
+When `dest.apply_batch` exists (every built-in backend except `remote`) and `batch` is not `false`, the per-store metadata commit is batched:
+
+- The destination's version listing is read **once** per store (instead of one `metadata.get` per version); data blobs still stream per blob through the singleflight transferrer — `data_put` ops are deliberately not batched, which would force buffering `batch_size` × blob-size bytes.
+- Every blob is transferred **before the first chunk commits**, so the data-before-metadata invariant holds across the batch; a failed transfer aborts the store before any chunk commits, while a failed `apply_batch` leaves earlier chunks committed and a re-run resumes via the destination listing.
+- **Built-in backends emit no per-op events from `apply_batch`**, so the destination's own `meta_put` / `data_put` event stream is thinner in batch mode. The `on_progress` stream is equivalent, with `version_skipped` emitted up front **before** `version_copied` within a store.
+- **Layered destinations:** batched commits reach only the bottom write layer (like `corpus.transaction()`), so cache layers stay cold and fill lazily on later reads. Pass `batch: false` to keep the per-version path, whose `metadata.put` fan-out populates every write layer immediately.
+- A destination listing that fails while **looking empty** is detected (a `metadata.get` probe on one source version) and aborts the store with `storage_error` instead of silently re-copying everything; a partially-truncated non-empty listing is undetectable and degrades to idempotent re-copies of the versions it hid.
+
+## Observations
+
+With `observations: true`, each store's observation rows are copied **after that store's snapshot metadata commits**, on both paths:
+
+- Rows are committed **verbatim** — id and `created_at` preserved — through `dest.apply_batch` in `batch_size` chunks of `observation_put` ops (`observations.put` would re-stamp `created_at`). This requires `source.observations`, `dest.observations` **and** `dest.apply_batch`, checked once before any store is touched — the remote backend (no `apply_batch`) is unsupported as an observation destination.
+- A row id already present at the destination with **identical canonical content** is skipped; an id present with **different content** aborts the store with `validation_error` before anything is written (an id conflict between producers must not be silently dropped).
+- Selection mirrors the snapshot watermarks (`created_after` / `created_before`, exclusive) and, with `tags`, the row's `source_version`.
+
+## Seeing listing failures
+
+Like every listing surface, a failed source `list` / `list_stores` (or `observations.query`) just ends the iterator — the listing signature has no error channel — and looks like a "successful" run over an empty source. Build the source backend with `with_error_tracking()` and check `tracker.errors` after `copy()`:
+
+```typescript
+import { copy, with_error_tracking } from "@f0rbit/corpus";
+import { create_file_backend } from "@f0rbit/corpus/file";
+
+const { on_event, tracker } = with_error_tracking();
+const source = create_file_backend({ base_path: "./data", on_event });
+const result = await copy(source, backend, { stores: ["docs"] });
+if (tracker.errors.length > 0) console.error(`source listing failed: ${tracker.errors[0]?.kind}`);
+```
+
+A destination-side silent listing failure cannot lose data on the batched path (a hidden existing row collides by id inside `apply_batch` and fails loudly; a hidden snapshot version is re-copied idempotently or caught by the empty-listing probe above).
+
+One caveat: a custom `data_key_fn` layout lands at the destination with the **source's** keys, which can alias onto one destination file name via the file backend's `/` → `_` mapping — the backend rejects the second put with `storage_error` rather than overwriting. The default `${store_id}/${content_hash}` layout never collides.

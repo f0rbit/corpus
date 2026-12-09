@@ -1,4 +1,4 @@
-import type { SnapshotMeta } from "../types.js";
+import type { SnapshotMeta } from "./types.js";
 
 // Stable JSON-shape sibling of `SnapshotMeta` — Dates become ISO-8601 strings.
 // Single source of truth for the "meta" shape embedded in `versions --json`

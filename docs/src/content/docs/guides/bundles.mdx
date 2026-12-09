@@ -1,0 +1,288 @@
+---
+title: Bundles
+description: Verified, portable snapshot directories — build, sign, transport, verify and apply corpus data across a trust boundary.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+A **bundle** is a portable directory holding a slice of a corpus backend — snapshot metadata, data blobs and optionally observation rows — plus a `manifest.json` whose digests (and, optionally, a signature) bind every byte inside. Bundles are produced with `build_bundle`, verified with `open_bundle`, and applied into a live destination with `apply_bundle`, all from the `@f0rbit/corpus/bundle` entry point (Bun/Node only — it uses `node:fs` and is never re-exported from the main barrel or `/cloudflare`).
+
+## Why bundles
+
+Bundles exist for **disconnected, one-way replication**: the producer and the consumer share no queryable channel — the data moves as a directory across a sneakernet, an object store, a shared spool or a queue. The consumer can only observe what the producer sent; it cannot reach back.
+
+That makes the trust model asymmetric: **the producer is less trusted than the consumer.** A bundle consumer never takes the manifest's word for anything — every digest is recomputed from the bytes on disk, every blob is re-hashed against its `content_hash`, and when a signer is configured the manifest must carry a valid signature before a single data byte is even read.
+
+## Format
+
+A bundle root is exactly a file-backend tree (the same `<root>/<store>/_meta.json`, `<root>/_data/…` layout the file backend writes) plus `manifest.json`. That means verification and apply are ordinary file-backend reads, and the bundle's own backend is indistinguishable from any other file backend.
+
+```json
+{
+  "format": "corpus-bundle",
+  "format_version": 1,
+  "bundle_id": "20260101T000000Z-1a2b3c4d",
+  "created_at": "2026-01-01T00:00:00.000Z",
+  "stores": {
+    "docs": {
+      "snapshot_count": 2,
+      "digest": "sha256:…"
+    }
+  },
+  "observations": {
+    "count": 1,
+    "digest": "sha256:…",
+    "source_stores": ["docs"]
+  },
+  "meta": { "label": "nightly" },
+  "signature": {
+    "alg": "ed25519",
+    "key_id": "sign-1",
+    "value": "…86 base64 chars…"
+  }
+}
+```
+
+- `format` / `format_version` — literals. A foreign `format` or another `format_version` is rejected as `unsupported_format` (the forward-compatibility channel); every other schema failure is `manifest_invalid`.
+- `bundle_id` — 1–128 chars of `[A-Za-z0-9_-]`, no separators: safe as a spool directory name. Defaults to a time-sortable `<yyyymmddThhmmssZ>-<8 hex>` id.
+- `stores[s].digest` — `sha256` over the canonical JSON of the store's full snapshot metadata (`serialize_meta` per snapshot, sorted by version). **The digest binds the full canonical metadata** — version, timestamps, content hash, data key, parents, tags — not a summary of it.
+- `observations.digest` — `sha256` over the canonical JSON of the bundled **observation rows**, id-sorted. Rows are transferred verbatim (id and `created_at` preserved), so the digest binds them exactly as stored.
+- `meta` — your own payload, JSON-safe, validated against `meta_schema` at build **and** open time.
+- `signature` — optional; see [Signing](#signing).
+
+Data blobs are bound **indirectly**: each snapshot's `content_hash` names its blob, and `open_bundle` re-hashes every blob against it. There is no separate blob digest section.
+
+<Aside type="note">
+  The manifest is a wire-format compatibility surface from 0.11.0. Future changes to it require a `format_version` bump and a v1 reader.
+</Aside>
+
+## Producing — payload mode
+
+Payload mode builds a bundle from data your process generates directly. `fill` receives a **staging backend** (a file backend over a `<root>.building` staging tree); populate it inside **one `corpus.transaction`** so the staging writes land as exactly one `apply_batch`. Stores must be registered on the corpus with `with_store`, and observations inside the transaction take **caller-supplied ids** (validated against `observation_id_schema`).
+
+```typescript
+import { z } from "zod";
+import {
+  create_corpus,
+  define_observation_type,
+  define_store,
+  err,
+  json_codec,
+  ok,
+} from "@f0rbit/corpus";
+import { build_bundle } from "@f0rbit/corpus/bundle";
+
+const doc_schema = z.object({ title: z.string() });
+const note_type = define_observation_type("note_check", z.object({ text: z.string() }));
+
+const built = await build_bundle({
+  root: "./out/bundle",
+  meta_schema: z.object({ label: z.string() }),
+  meta: { label: "nightly" },
+  fill: async (staging) => {
+    const corpus = create_corpus()
+      .with_backend(staging)
+      .with_store(define_store("docs", json_codec(doc_schema)))
+      .with_observations([note_type])
+      .build();
+    return corpus.transaction(async (tx) => {
+      const doc = await tx.put(corpus.stores.docs, { title: "hello" });
+      if (!doc.ok) return err(doc.error);
+      const observed = await tx.observe(note_type, {
+        id: "obs_note_0",
+        source: { store_id: "docs", version: doc.value.version },
+        content: { text: "looks good" },
+      });
+      if (!observed.ok) return err(observed.error);
+      return ok(undefined);
+    });
+  },
+});
+
+if (built.ok) console.log(built.value.manifest.bundle_id);
+```
+
+A failed build never leaves a half-written bundle at `root`: staging lives at `<root>.building`, and any failure removes it and returns the **original** error. `root` itself must not exist.
+
+## Producing — incremental export
+
+Export mode fills the staging backend with `copy()` from your local backend, using the `after` watermark to send only what is new:
+
+```typescript
+import { z } from "zod";
+import { copy } from "@f0rbit/corpus";
+import { create_file_backend } from "@f0rbit/corpus/file";
+import { build_bundle } from "@f0rbit/corpus/bundle";
+
+const local_backend = create_file_backend({ base_path: "./data" });
+const watermark = new Date("2026-01-01T00:00:00.000Z"); // previous bundle's max created_at
+
+const built = await build_bundle({
+  root: "./out/bundle-2",
+  meta_schema: z.object({ label: z.string() }),
+  meta: { label: "incremental" },
+  fill: (staging) =>
+    copy(local_backend, staging, {
+      stores: ["docs"],
+      after: watermark,
+      observations: true,
+    }),
+});
+```
+
+**The watermark is exact — check it against the code, not folklore.** `copy()`'s `after` (and `before`) is **exclusive**: snapshots select as `created_at > after` (the same strict `>` applies to the observation query's `created_after`), in both the in-memory filter pipeline and the SQL `gt` condition. So:
+
+- The watermark for bundle *N+1* is the **maximum `created_at` across the snapshots bundle *N* actually carried**. Versions at exactly that timestamp are **not re-sent** in bundle *N+1* — which is correct, because bundle *N* was built without an upper bound and therefore already contained every version its listing saw, including all of them at the watermark.
+- The one miss window is a write landing in the **same millisecond as the watermark** after bundle *N*'s listing already passed it: it is excluded from every subsequent export and would never be sent. Cut bundles while writes to the source are quiesced, or — since applying a bundle is idempotent (versions already at the destination are skipped) — err toward re-sending by passing a watermark a millisecond earlier.
+
+`copy()` with `observations: true` selects observation rows with the same exclusive watermarks (`created_after` / `created_before`), so snapshots and their annotations select against the same clock. See [Copy](/corpus/api/copy/) for the full option surface.
+
+## Signing
+
+Signing is optional but is the point of the trust model: a signed manifest proves the producer authored these exact digests.
+
+```typescript
+import {
+  build_bundle,
+  ed25519_signer,
+  ed25519_verifier,
+  import_ed25519_public_key,
+  open_bundle,
+} from "@f0rbit/corpus/bundle";
+import { z } from "zod";
+
+// Producer side: generate an Ed25519 pair and wrap the private key in a signer.
+// (Cast needed on Bun: its TS types lack an Ed25519 generateKey overload, so the
+// resolved type is the non-pair CryptoKey — the runtime object IS a key pair.)
+const pair = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, [
+  "sign",
+  "verify",
+])) as unknown as CryptoKeyPair;
+const signer = ed25519_signer({ key: pair.privateKey, key_id: "sign-1" });
+// `signer` goes into build_bundle({ …, signer }) — it receives the canonical
+// JSON of the manifest without its `signature` key and signs those bytes.
+
+// Distribute the RAW public key (base64) out of band; import it on the consumer.
+const raw_public = await crypto.subtle.exportKey("raw", pair.publicKey);
+const distributed_base64 = Buffer.from(raw_public).toString("base64");
+
+// Consumer side: pin the trusted key id → public key mapping.
+const imported = await import_ed25519_public_key(distributed_base64);
+if (imported.ok) {
+  const opened = await open_bundle("./inbox/bundle", {
+    meta_schema: z.object({ label: z.string() }),
+    verifier: ed25519_verifier({ keys: { "sign-1": imported.value } }),
+  });
+}
+```
+
+Rules that hold for any verifier (built-in or custom):
+
+- **A verifier present ⇒ an unsigned manifest is rejected** (`signature_missing`), and the signature is checked before any data is read.
+- A custom verifier should return `bundle_rejected("signature_invalid")` for authenticity failures so an importer loop acks the bundle as **rejected** rather than retrying it; infrastructure errors (say, a keystore outage) may return any other error kind, which stops the drain without acking.
+- Verification failure messages never echo signature values or key material.
+
+## Opening and applying
+
+`open_bundle` runs every check before anything is written (nothing ever is):
+
+1. `manifest.json` parses and passes the manifest schema (`manifest_missing` / `manifest_invalid` / `unsupported_format`).
+2. `meta` passes your `meta_schema` (`meta_invalid`); with a `verifier`, the signature verifies (`signature_missing` / `signature_invalid`).
+3. The on-disk store set equals the manifest's store set; with a `stores` allowlist, every manifest store and every `observations.source_stores` entry must be a listed spec id (`undeclared_store` / `missing_store`).
+4. Per store: recompute the section, check snapshot invariants (store claiming, default data-key layout), then count and digest (`count_mismatch` / `digest_mismatch` / `store_mismatch` / `data_key_invalid`).
+5. Every blob is read once, re-hashed against `content_hash`, and — when a spec exists — content-type-checked and codec-decoded (`blob_missing` / `blob_hash_mismatch` / `decode_failed`). Reads run under bounded concurrency (`concurrency`, default 4).
+6. Observations: row ids, source-store membership, optional `observation_types` allowlist with per-type schema validation, then count and digest.
+
+The result is a `VerifiedBundle` — a branded type only `open_bundle` can produce — carrying its own backend rooted at the bundle directory:
+
+```typescript
+import { z } from "zod";
+import { create_memory_backend } from "@f0rbit/corpus";
+import { apply_bundle, open_bundle } from "@f0rbit/corpus/bundle";
+
+const opened = await open_bundle("./inbox/bundle", {
+  meta_schema: z.object({ label: z.string() }),
+});
+if (opened.ok) {
+  const prod_backend = create_memory_backend();
+  const applied = await apply_bundle(opened.value, prod_backend, { stores: ["docs"] });
+}
+```
+
+`apply_bundle` is a thin `copy()` over the bundle's own backend. Store selection is the sorted union of the manifest's store keys and `observations.source_stores` — the union handles **annotation-only stores** (a store whose observations are bundled without any of its snapshots). Passing `stores` selects a subset; every requested id must be in the bundle. The observation pass is requested from `copy()` only when the manifest carries observations touching a selected store, so a **snapshot-only bundle applies to destinations without `apply_batch`** (e.g. the remote backend).
+
+## Transport
+
+A `BundleTransport` owns a queue of pending bundles: `send` admits a built bundle root, `list_pending` orders the queue (`created_at`, then id), `locate` resolves a pending ref for `open_bundle`, and `ack` retires a ref with a `done`/`rejected` outcome. Both `send` and `ack` are idempotent (first outcome wins).
+
+Two implementations ship:
+
+- **In memory** — `create_memory_transport()`, the reference implementation and the fake downstream for drain tests. Its `acked` map makes retired outcomes inspectable.
+- **Local filesystem spool** — `create_local_spool_transport({ root })`, a Maildir-style handoff queue:
+
+```
+<root>/
+├── tmp/        # staging during send; swept by recover_spool
+├── inbox/      # pending, ordered by created_at then id
+├── done/       # acked done, carries .ack.json
+└── rejected/   # acked rejected, carries .ack.json
+```
+
+`send` copies the bundle into `tmp/` (dereferencing symlinks, so the inbox copy is self-contained with no links back into the sender's tree) and atomically renames it into `inbox/`. `ack` writes a `.ack.json` record **inside** the bundle directory and retires the bundle with one rename into `done/` or `rejected/`, so the outcome record and the state transition land together.
+
+```typescript
+import { create_local_spool_transport, prune_spool, recover_spool } from "@f0rbit/corpus/bundle";
+
+const root = "/var/spool/corpus";
+const transport = create_local_spool_transport({ root });
+const swept = await recover_spool(root); // at startup: sweep crashed sends' tmp/ staging
+const bundle_root = "./out/bundle";
+const sent = await transport.send(bundle_root);
+const pruned = await prune_spool({ root, older_than_ms: 7 * 24 * 60 * 60 * 1000 }); // explicit retention
+```
+
+Operational rules:
+
+- Run `recover_spool(root)` **at startup** — it sweeps `tmp/` staging left by a crashed `send`. Do not run it concurrently with a live send.
+- Prune with `prune_spool({ root, older_than_ms })`, explicitly. It deletes only `done/` entries whose recorded `acked_at` is old enough (never the file's mtime); entries with missing or unparsable `.ack.json` are counted as skipped and kept. `inbox/` and `rejected/` are never touched.
+- **One consumer per spool** — there is no cross-process locking.
+
+## Importer loop
+
+`drain` is the importer: walk pending refs in `list_pending` order, `open_bundle` each one, `apply_bundle` into the destination, run your `on_applied` projection, and only then ack `done`.
+
+```typescript
+import { ok } from "@f0rbit/corpus";
+import { create_memory_transport, drain } from "@f0rbit/corpus/bundle";
+import { z } from "zod";
+
+const result = await drain(create_memory_transport(), backend, {
+  open: { meta_schema: z.object({ label: z.string() }) },
+  on_applied: async (bundle, summary) => {
+    // Runs AFTER apply_bundle but BEFORE the done ack — must be idempotent,
+    // because a failure here leaves the bundle pending and it is re-applied.
+    return ok(undefined);
+  },
+  limit: 10,
+});
+```
+
+Error semantics are the whole design:
+
+- A **`bundle_rejected`** verification error acks the bundle `rejected` with its reason and message, records it in the summary, and the loop moves on. Corrupt bundle **content** — a tampered blob, a digest mismatch, an undecodable row — is a rejection, not a crash.
+- **Any other error kind stops the drain with no ack**: the bundle stays pending and is retried on the next drain. Transient filesystem errors (an `EACCES` read surfacing as `storage_error`, not a bundle defect) take this path.
+- A failure in `apply_bundle` or `on_applied` also stops the drain with no ack — the bundle is re-applied later.
+
+`opts.open` is forwarded to every `open_bundle`; `opts.apply` (minus `stores` — a drain applies whole bundles) to every `apply_bundle`; `limit` (integer ≥ 1) bounds how many bundles one drain processes.
+
+## Limits (v1)
+
+- **Default data keys only.** Every bundled snapshot must carry the default layout `store_id/content_hash` — custom `data_key_fn` layouts are rejected as `data_key_invalid` at build and open time.
+- **An observation destination needs `apply_batch`.** Verbatim rows commit through `observation_put` batch ops; the remote backend (no `apply_batch`) is unsupported as an observation destination. Snapshot-only bundles keep working there.
+- **The bundle directory must not be writable by untrusted parties between `open_bundle` and `apply_bundle`.** `open_bundle` verifies at open time; the file backend follows symlinks, but every read is digest/hash-checked against the manifest, so a hostile bundle cannot exfiltrate content that does not already hash-match.
+- **Spool sends dereference symlinks** (self-contained inbox copies), and a spool supports **one consumer** at a time.
+- **Bun/Node only.** The bundle entry imports `node:fs`; it is never reachable from the main barrel or `/cloudflare`.
+
+## Testing
+
+If you build your own apply path (or any other one-way, content-addressed apply primitive), the replication laws pin its contract — see [Replication Laws](/corpus/testing/laws/): `apply_idempotent`, `apply_commutative` and `replay_rebuilds`, generic over injected `build` / `fresh` / `apply` / `observe`.

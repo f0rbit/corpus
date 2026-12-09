@@ -1,6 +1,6 @@
 {
 	"name": "@f0rbit/corpus",
-	"version": "0.10.1",
+	"version": "0.11.0",
 	"description": "A functional snapshotting library for TypeScript with versioned data storage, lineage tracking, and multiple backend support",
 	"keywords": [
 		"data-store",
@@ -49,6 +49,11 @@
 			"types": "./dist/remote.d.ts",
 			"import": "./dist/remote.js",
 			"require": "./dist/remote.js"
+		},
+		"./bundle": {
+			"types": "./dist/bundle.d.ts",
+			"import": "./dist/bundle.js",
+			"require": "./dist/bundle.js"
 		},
 		"./types": {
 			"types": "./dist/types.d.ts",

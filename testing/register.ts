@@ -10,7 +10,7 @@
  *
  * Called explicitly by Phase 4's vending walker — this file does NOT auto-execute
  * on import. Phase 1 shipped the stub with SnapshotMeta registration only;
- * Phase 2 lights up the CORPUS_ERROR_BRAND failure registrations (12 variants).
+ * Phase 2 lights up the CORPUS_ERROR_BRAND failure registrations (14 variants).
  */
 
 import fc from "fast-check";
@@ -20,6 +20,7 @@ import { compose } from "./compose.js";
 import { failure } from "./failure.js";
 
 import type { CorpusError, SnapshotMeta, BatchOp } from "../types.js";
+import { BUNDLE_REJECT_REASONS } from "../types.js";
 
 /**
  * Branded symbol for CorpusError. Used to register per-variant failure generators
@@ -195,6 +196,30 @@ function register_corpus_error_variants(): void {
 			kind: "concurrent_modification" as const,
 			store_id: draw(non_empty_string),
 			version: draw(non_empty_string),
+		})),
+	);
+
+	failure(
+		CORPUS_ERROR_BRAND,
+		"bundle_rejected",
+		compose((draw) => {
+			const base = {
+				kind: "bundle_rejected" as const,
+				reason: draw(fc.constantFrom(...BUNDLE_REJECT_REASONS)),
+				message: draw(non_empty_string),
+			};
+			const with_store = draw(fc.boolean()) ? { store_id: draw(non_empty_string) } : {};
+			const with_version = draw(fc.boolean()) ? { version: draw(non_empty_string) } : {};
+			return { ...base, ...with_store, ...with_version };
+		}),
+	);
+
+	failure(
+		CORPUS_ERROR_BRAND,
+		"bundle_not_found",
+		compose((draw) => ({
+			kind: "bundle_not_found" as const,
+			ref: draw(non_empty_string),
 		})),
 	);
 }

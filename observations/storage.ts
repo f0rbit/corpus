@@ -3,6 +3,7 @@
  * @description Raw storage interface and row conversion utilities for observations.
  */
 
+import { z } from "zod/v4";
 import type { Result, CorpusError } from "../types.js";
 import { ok } from "../types.js";
 import { create_filter_pipeline } from "../utils.js";
@@ -53,6 +54,10 @@ export type ObservationsStorage = {
  * Extract common fields from an observation row (everything except content).
  * Used internally by row_to_observation and row_to_meta.
  */
+// `.parse` throws on an unparsable timestamp — the same decode-failure channel as the
+// `JSON.parse` calls below; `observations/client.ts` converts it to a `storage_error`.
+const row_date_schema = z.coerce.date();
+
 function row_to_base(row: ObservationRow) {
 	return {
 		id: row.id,
@@ -70,8 +75,8 @@ function row_to_base(row: ObservationRow) {
 				}),
 		},
 		...(row.confidence !== null && { confidence: row.confidence }),
-		...(row.observed_at && { observed_at: new Date(row.observed_at) }),
-		created_at: new Date(row.created_at),
+		...(row.observed_at && { observed_at: row_date_schema.parse(row.observed_at) }),
+		created_at: row_date_schema.parse(row.created_at),
 		...(row.derived_from && { derived_from: JSON.parse(row.derived_from) as SnapshotPointer[] }),
 		...(row.entity_key && { entity_key: row.entity_key }),
 	};
@@ -92,6 +97,37 @@ export function row_to_observation(row: ObservationRow): Observation {
  */
 export function row_to_meta(row: ObservationRow): ObservationMeta {
 	return row_to_base(row);
+}
+
+/**
+ * Convert an Observation to its storage row shape — the inverse of
+ * `row_to_observation`, mirroring `create_observation_row`'s field mapping.
+ * Optional fields become `null` columns; content is re-serialised with
+ * `JSON.stringify`. Used by `copy()` to build verbatim `observation_put`
+ * batch ops from observations read back through the client.
+ *
+ * Domain note: `row_to_observation` drops an empty-string `source_path` /
+ * `entity_key` (falsy conditional spread), so the exact inverse holds only
+ * for rows that never carried `""` there — the canonical case, since rows
+ * are written either from `create_observation_row` (`path ?? null`) or from
+ * this function.
+ */
+export function observation_to_row(obs: Observation): ObservationRow {
+	return {
+		id: obs.id,
+		type: obs.type,
+		source_store_id: obs.source.store_id,
+		source_version: obs.source.version,
+		source_path: obs.source.path ?? null,
+		source_span_start: obs.source.span?.start.toString() ?? null,
+		source_span_end: obs.source.span?.end.toString() ?? null,
+		content: JSON.stringify(obs.content),
+		confidence: obs.confidence ?? null,
+		observed_at: obs.observed_at?.toISOString() ?? null,
+		created_at: obs.created_at.toISOString(),
+		derived_from: obs.derived_from ? JSON.stringify(obs.derived_from) : null,
+		entity_key: obs.entity_key ?? null,
+	};
 }
 
 /**

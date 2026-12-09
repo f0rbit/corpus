@@ -1,11 +1,11 @@
 ---
 title: Laws
-description: Five pre-built property checkers for common code contracts.
+description: Six pre-built property checkers for common code contracts.
 ---
 
 import { Aside } from '@astrojs/starlight/components';
 
-Laws are pre-built property checkers that verify your code respects a contract. Corpus ships five laws covering serialization, idempotence, functor structure, error exhaustiveness, and cross-implementation equivalence.
+Laws are pre-built property checkers that verify your code respects a contract. Corpus ships six laws covering serialization, idempotence, functor structure, error exhaustiveness, cross-implementation equivalence, and one-way replication.
 
 ## Round Trip
 
@@ -259,6 +259,65 @@ The command carries both results and compares them automatically.
 <Aside type="tip">
   The backend-equivalence pilot in `tests/property/backend-equivalence.test.ts` is the canonical reference implementation. Future equivalence tests in any package should mirror its structure and command patterns.
 </Aside>
+
+## Replication Laws
+
+**Contract:** One-way, content-addressed apply is idempotent, order-independent, and rebuilds from replay.
+
+Three laws, all generic over an injected `{ build, fresh, apply, observe }` surface — they pin the shape a **producer builds discrete items and a consumer applies them into a destination it can only observe, never query back** (bundles, snapshot batches, your own replication primitive). The module imports nothing from `bundle/`, any backend, or `node:*` — inject your own implementations.
+
+```typescript
+import { testing, ok, err } from "@f0rbit/corpus";
+
+// In-memory fake: apply is a Map put (immutable, content-addressed),
+// observe reads the full state in canonical order.
+type Fake = Map<number, string>;
+
+const opts = {
+  build: async (spec: number) => spec,
+  fresh: async (): Promise<Fake> => new Map(),
+  apply: async (dest: Fake, item: number) => {
+    const existing = dest.get(item);
+    if (existing !== undefined) return existing === String(item) ? ok(undefined) : err(item);
+    dest.set(item, String(item));
+    return ok(undefined);
+  },
+  observe: async (dest: Fake) => [...dest.entries()].sort(([a], [b]) => a - b),
+};
+
+// Applying the same item twice observes the same state as applying it once.
+await testing.law.apply_idempotent(testing.fc.integer(), opts);
+
+// Applying a then b observes the same state as b then a.
+await testing.law.apply_commutative(testing.fc.tuple(testing.fc.integer(), testing.fc.integer()), opts);
+
+// A live destination receiving every item plus re-applies of earlier items
+// observes the same state as a fresh destination replaying each item once.
+await testing.law.replay_rebuilds(testing.fc.array(testing.fc.integer(), { maxLength: 3 }), opts);
+```
+
+- `apply_idempotent(specs, opts)` — build one item, apply it into a fresh destination, observe, apply the **same built item** again (never rebuilt), observe, and assert the states are equal.
+- `apply_commutative(pairs, opts)` — apply `a` then `b` into one fresh destination, `b` then `a` into another, and assert equal states.
+- `replay_rebuilds(sequences, opts)` — a live destination that receives every item **plus generated re-applies of earlier items** (the law draws the retry schedule itself — up to 8 entries) must observe the same state as a fresh destination replaying each item exactly once, in order. This is what makes transport redelivery safe.
+
+**Options** (`ReplicationLawOpts`):
+
+- `build(spec)` — produces one item (e.g. a bundle root); called once per spec per run, and the same item object is re-applied, never rebuilt.
+- `fresh()` — produces an empty destination.
+- `apply(dest, item)` — applies one built item; **must return `ok`** (an `err` fails the law) and must be safe to call twice with the same item.
+- `observe(dest)` — reads the destination's full observable state; must be **order-independent** (canonical sort), because apply order varies.
+- `equals?` — custom equality; defaults to `Bun.deepEquals` under Bun (required on Node).
+- `numRuns?` — property run count; **default 25** (module-local, tuned for two-to-four fs-backed applies per run).
+
+<Aside type="caution">
+  **Commute needs disjoint inputs.** `apply_commutative` documents rather than polices disjointness: the two specs must not conflict on anything the destination resolves by identity (ids, keys, …). Overlapping pairs make the law vacuous — a last-writer-wins destination is legitimately order-dependent for genuinely conflicting writes.
+</Aside>
+
+<Aside type="note">
+  Shrinking is disabled (`endOnFailure: true`) in all three laws: `apply`/`build` are stateful and path-dependent, and generators may be `testing.compose` instances whose `fc.gen()` shrinker does not reliably terminate.
+</Aside>
+
+The bundle laws in `tests/property/bundle-laws.test.ts` are the reference implementation — they inject `build_bundle` as `build` and an `open_bundle` + `apply_bundle` pair as `apply`.
 
 ## Common Patterns
 

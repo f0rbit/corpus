@@ -40,7 +40,35 @@
  * path probes one version through the error-channelled `metadata.get` when
  * the destination looks empty while the source has versions, and aborts the
  * store if the listing provably lied; a partially-truncated listing is
- * undetectable and degrades to idempotent re-copies of what it hid.
+ * undetectable and degrades to idempotent re-copies of what it hid. The same
+ * silent-end limitation applies to `observations.query` iterators on both
+ * sides — a source-side silent failure hides observations exactly like a
+ * hidden snapshot (detectable via `with_error_tracking`); a destination-side
+ * silent failure cannot lose data, because every queued `observation_put`
+ * collides with the hidden row's existing id inside `apply_batch` and fails
+ * loudly instead of silently duplicating.
+ *
+ * With `opts.observations: true`, each store's observation rows are copied
+ * after that store's snapshot metadata commits, on both the batched and the
+ * per-version path, and always through `dest.apply_batch` in `batch_size`
+ * chunks of `observation_put` ops — the only write path that preserves the
+ * row verbatim (id and `created_at`; `observations.put` would re-stamp
+ * `created_at`). Rows already present at the destination with identical
+ * canonical content are skipped; an id present with DIFFERENT content aborts
+ * the store with `validation_error` (an id conflict between producers must
+ * not be silently dropped). `dry_run` counts without writing. This requires
+ * `source.observations`, `dest.observations` and `dest.apply_batch` — checked
+ * before any store is touched — so the remote backend (no `apply_batch`) is
+ * unsupported as an observation destination. When `opts.observations` is not
+ * set, the summary and `store_done` events carry no `observations` field at
+ * all and existing callers' output is byte-identical to previous versions.
+ *
+ * `opts.after` / `opts.before` are `created_at` watermarks threaded into both
+ * `source.metadata.list` (snapshot versions) and the observation query
+ * (`created_after` / `created_before`), so snapshots and their observations
+ * select against the same clock. As with snapshots, `copy()` cannot see a
+ * failed source `observations.query`; build the source backend with
+ * `with_error_tracking()` and check `tracker.errors` afterwards.
  *
  * One consequence: a custom `data_key_fn` layout lands at the
  * destination with the SOURCE's keys, which is where the file backend's
@@ -49,10 +77,11 @@
  * put with a `storage_error` rather than overwriting. The default
  * `${store_id}/${content_hash}` layout never collides.
  *
- * Workers-safe: this module imports only `./types.js`, `./result.js`, and
- * `./concurrency.js` — no Node built-ins, no backend implementations — so
- * it's reachable from the main barrel without pulling in anything
- * Workers-unsafe.
+ * Workers-safe: this module imports only `./types.js`, `./result.js`,
+ * `./concurrency.js`, `./canonical-json.js`, and `./observations/storage.js`
+ * (plus type-only imports that erase at runtime) — no Node built-ins, no
+ * backend implementations — so it's reachable from the main barrel without
+ * pulling in anything Workers-unsafe.
  *
  * @example
  * ```ts
@@ -71,9 +100,14 @@
  */
 
 import type { Backend, BatchOp, CorpusError, Result, SnapshotMeta } from "./types.js";
+import type { ObservationsClient } from "./types.js";
 import { ok, err } from "./types.js";
 import { parallel_map } from "./concurrency.js";
 import { pipe } from "./result.js";
+import { canonical_json } from "./canonical-json.js";
+import { observation_to_row } from "./observations/storage.js";
+import type { Observation, ObservationQueryOpts } from "./observations/types.js";
+import type { ObservationRow } from "./observations/schema.js";
 
 /**
  * Progress events emitted during `copy()` via `CopyOpts.on_progress`. This is
@@ -93,7 +127,17 @@ export type CopyProgressEvent =
 	| { type: "version_skipped"; store_id: string; version: string }
 	| { type: "data_copied"; data_key: string; bytes: number }
 	| { type: "data_skipped"; data_key: string }
-	| { type: "store_done"; store_id: string; versions_copied: number; versions_skipped: number };
+	| {
+			type: "store_done";
+			store_id: string;
+			versions_copied: number;
+			versions_skipped: number;
+			/**
+			 * Observation counts for this store. Present ONLY when
+			 * `CopyOpts.observations` is `true`; absent (not `undefined`) otherwise.
+			 */
+			observations?: { copied: number; skipped: number };
+	  };
 
 /**
  * Options for `copy()`.
@@ -106,6 +150,31 @@ export type CopyOpts = {
 	stores?: string[];
 	/** Only copy versions carrying ALL of these tags (same semantics as `ListOpts.tags`). */
 	tags?: string[];
+	/**
+	 * Only copy versions (and, with `observations: true`, observations) whose
+	 * `created_at` is at or after this instant. Passed through to
+	 * `source.metadata.list`'s `after` — same semantics as `ListOpts.after`.
+	 */
+	after?: Date;
+	/**
+	 * Only copy versions (and, with `observations: true`, observations) whose
+	 * `created_at` is before this instant. Passed through to
+	 * `source.metadata.list`'s `before` — same semantics as `ListOpts.before`.
+	 */
+	before?: Date;
+	/**
+	 * Also copy each store's observation rows, after that store's snapshot
+	 * metadata commits. Rows go through `dest.apply_batch` as `observation_put`
+	 * ops, which preserves them verbatim (id and `created_at`); rows already
+	 * present with identical canonical content are skipped and an id with
+	 * different content aborts the store with `validation_error`. Requires
+	 * `source.observations`, `dest.observations` and `dest.apply_batch`
+	 * (checked before any store is touched — the remote backend, which has no
+	 * `apply_batch`, is unsupported as an observation destination). Default
+	 * false; when unset, the summary and `store_done` events carry no
+	 * `observations` field and output is unchanged.
+	 */
+	observations?: boolean;
 	/**
 	 * Preview mode. Destination presence is still checked (per-version
 	 * `metadata.get` on the per-version path, a one-time destination listing
@@ -152,6 +221,13 @@ export type CopySummary = {
 	data_objects_skipped: number;
 	bytes_copied: number;
 	dry_run: boolean;
+	/**
+	 * Observation copy counts across all stores. Present ONLY when
+	 * `CopyOpts.observations` is `true`; absent (not `undefined`) otherwise,
+	 * so consumers spreading the summary (e.g. the CLI's `clone --json`)
+	 * see byte-identical output to previous versions.
+	 */
+	observations?: { copied: number; skipped: number };
 };
 
 type VersionOutcome = { copied: boolean };
@@ -409,6 +485,143 @@ async function copy_store_batched(
 }
 
 /**
+ * The `Backend` members the observation pass drives, resolved once by
+ * `check_observation_preconditions` so the per-store pass never re-narrows.
+ */
+type ObservationTargets = {
+	source: ObservationsClient;
+	dest: ObservationsClient;
+	apply_batch: (ops: BatchOp[]) => Promise<Result<void, CorpusError>>;
+};
+
+type ObservationCounts = { copied: number; skipped: number };
+
+/**
+ * `CopyOpts.observations: true` preconditions — checked once, before any
+ * store is touched. Verbatim rows (id AND `created_at` preserved) can only
+ * be committed through `BatchOp` `observation_put` ops via `apply_batch`;
+ * `observations.put` would re-stamp `created_at`, so a destination without
+ * `apply_batch` (the remote backend) is unsupported.
+ */
+function check_observation_preconditions(source: Backend, dest: Backend): Result<ObservationTargets, CorpusError> {
+	if (!source.observations) {
+		return err({
+			kind: "invalid_config",
+			message: "copy(): observations: true requires the source backend to have an observations client",
+		});
+	}
+	if (!dest.observations) {
+		return err({
+			kind: "invalid_config",
+			message: "copy(): observations: true requires the destination backend to have an observations client",
+		});
+	}
+	if (!dest.apply_batch) {
+		return err({
+			kind: "invalid_config",
+			message:
+				"copy(): observations: true requires the destination backend to support apply_batch — verbatim observation rows (id and created_at preserved) can only be committed through a batch, and observations.put would re-stamp created_at",
+		});
+	}
+	return ok({ source: source.observations, dest: dest.observations, apply_batch: dest.apply_batch });
+}
+
+/**
+ * The destination's rows for one store, as a `Map` from observation id to the
+ * row's canonical JSON — the idempotency/conflict oracle for the pass.
+ *
+ * Like every other listing surface, a failed `observations.query` ENDS the
+ * iterator silently (it reports the failure as an `error` event on the
+ * backend's emitter and yields nothing). A destination-side silent failure
+ * cannot lose data: the queued `observation_put` ops collide with the hidden
+ * rows' existing ids inside `apply_batch` and fail loudly. A source-side
+ * silent failure hides rows exactly like a hidden snapshot — callers detect
+ * it via `with_error_tracking()` on the source backend (see `copy()`'s doc).
+ */
+async function collect_observation_map(
+	client: ObservationsClient,
+	store_id: string,
+): Promise<Result<Map<string, string>, CorpusError>> {
+	const rows = new Map<string, string>();
+	for await (const obs of client.query({ source_store: store_id })) {
+		const canon = canonical_json(observation_to_row(obs));
+		if (!canon.ok) return err(canon.error);
+		rows.set(obs.id, canon.value);
+	}
+	return ok(rows);
+}
+
+/**
+ * Per-store observation pass — runs on BOTH the batched and the per-version
+ * snapshot paths, after that store's snapshot metadata commits and before
+ * `store_done`. Selection mirrors the snapshot watermark: rows whose
+ * `created_at` falls outside `after`/`before` are dropped, and with `tags`
+ * set, only rows whose `source_version` is among the listed versions (an
+ * SQL-side `version_filter`, so it applies before any storage-level limit).
+ *
+ * Commit is chunked `observation_put` ops through `apply_batch` (chunks of
+ * `batch_size`, same chunking as snapshot metadata); `dry_run` counts the
+ * queued rows without writing. An id present at the destination with
+ * identical canonical content is skipped; an id present with DIFFERENT
+ * content aborts the store with `validation_error` before anything is
+ * written (an id conflict between producers must not be silently dropped).
+ */
+async function copy_store_observations(
+	targets: ObservationTargets,
+	store_id: string,
+	metas: SnapshotMeta[],
+	opts: { tags?: string[]; after?: Date; before?: Date },
+	dry_run: boolean,
+	batch_size: number,
+): Promise<Result<ObservationCounts, CorpusError>> {
+	const query: ObservationQueryOpts = {
+		source_store: store_id,
+		...(opts.after !== undefined && { created_after: opts.after }),
+		...(opts.before !== undefined && { created_before: opts.before }),
+		...(opts.tags !== undefined && opts.tags.length > 0 && { version_filter: metas.map((m) => m.version) }),
+	};
+
+	const source_rows: Observation[] = [];
+	for await (const obs of targets.source.query(query)) source_rows.push(obs);
+
+	const dest_rows = await collect_observation_map(targets.dest, store_id);
+	if (!dest_rows.ok) return dest_rows;
+
+	const queued: ObservationRow[] = [];
+	let skipped = 0;
+	for (const obs of source_rows) {
+		const row = observation_to_row(obs);
+		const canon = canonical_json(row);
+		if (!canon.ok) return err(canon.error);
+		const existing = dest_rows.value.get(obs.id);
+		if (existing === undefined) {
+			queued.push(row);
+		} else if (existing === canon.value) {
+			skipped++;
+		} else {
+			return err({
+				kind: "validation_error",
+				message: `copy(): observation id "${obs.id}" already exists at destination with different content`,
+				cause: new Error(
+					`copy(): store '${store_id}' observation id '${obs.id}' exists at destination with different content (dest canonical: ${existing}; source canonical: ${canon.value})`,
+				),
+			});
+		}
+	}
+
+	if (!dry_run) {
+		for (let offset = 0; offset < queued.length; offset += batch_size) {
+			const chunk = queued.slice(offset, offset + batch_size);
+			const ops: BatchOp[] = chunk.map((row) => ({ type: "observation_put", row }));
+			const commit = await targets.apply_batch(ops);
+			if (!commit.ok) return err(commit.error);
+		}
+	}
+
+	return ok({ copied: queued.length, skipped });
+}
+
+/**
  * Copy snapshots from `source` to `dest`, transferring only what's missing
  * at the destination.
  * @category Core
@@ -437,7 +650,7 @@ async function copy_store_batched(
  *
  * @param source - Backend to read snapshots from
  * @param dest - Backend to write snapshots to
- * @param opts - Store/tag filters, dry-run, concurrency, batching, progress callback
+ * @param opts - Store/tag/created-at filters, dry-run, concurrency, batching, observations, progress callback
  * @returns A `CopySummary` on success, or the first `CorpusError` encountered
  *
  * @example
@@ -455,6 +668,14 @@ export async function copy(
 	dest: Backend,
 	opts: CopyOpts = {},
 ): Promise<Result<CopySummary, CorpusError>> {
+	const want_observations = opts.observations === true;
+	let targets: ObservationTargets | undefined;
+	if (want_observations) {
+		const preconditions = check_observation_preconditions(source, dest);
+		if (!preconditions.ok) return preconditions;
+		targets = preconditions.value;
+	}
+
 	const store_ids_result = await resolve_store_ids(source, opts);
 	if (!store_ids_result.ok) return store_ids_result;
 	const store_ids = store_ids_result.value;
@@ -464,10 +685,17 @@ export async function copy(
 	const batch_size = opts.batch_size ?? 100;
 	const use_batch = (opts.batch ?? true) && dest.apply_batch !== undefined;
 	const on_progress = opts.on_progress ?? noop_progress;
+	const list_opts = {
+		...(opts.tags !== undefined && { tags: opts.tags }),
+		...(opts.after !== undefined && { after: opts.after }),
+		...(opts.before !== undefined && { before: opts.before }),
+	};
 
 	let data_objects_copied = 0;
 	let data_objects_skipped = 0;
 	let bytes_copied = 0;
+	let observations_copied_total = 0;
+	let observations_skipped_total = 0;
 
 	const emit = (event: CopyProgressEvent): void => {
 		if (event.type === "data_copied") {
@@ -488,7 +716,7 @@ export async function copy(
 		emit({ type: "store_start", store_id });
 
 		const metas: SnapshotMeta[] = [];
-		for await (const meta of source.metadata.list(store_id, { tags: opts.tags })) metas.push(meta);
+		for await (const meta of source.metadata.list(store_id, list_opts)) metas.push(meta);
 
 		const store_result = use_batch
 			? await copy_store_batched(dest, store_id, metas, dry_run, concurrency, batch_size, emit, transfer_data)
@@ -498,11 +726,22 @@ export async function copy(
 
 		versions_copied += store_result.value.copied;
 		versions_skipped += store_result.value.skipped;
+
+		let observation_counts: ObservationCounts | undefined;
+		if (targets) {
+			const observations_result = await copy_store_observations(targets, store_id, metas, opts, dry_run, batch_size);
+			if (!observations_result.ok) return err(observations_result.error);
+			observation_counts = observations_result.value;
+			observations_copied_total += observation_counts.copied;
+			observations_skipped_total += observation_counts.skipped;
+		}
+
 		emit({
 			type: "store_done",
 			store_id,
 			versions_copied: store_result.value.copied,
 			versions_skipped: store_result.value.skipped,
+			...(observation_counts && { observations: observation_counts }),
 		});
 	}
 
@@ -514,5 +753,8 @@ export async function copy(
 		data_objects_skipped,
 		bytes_copied,
 		dry_run,
+		...(want_observations && {
+			observations: { copied: observations_copied_total, skipped: observations_skipped_total },
+		}),
 	});
 }

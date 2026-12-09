@@ -42,6 +42,34 @@ import type { ObservationRow } from "./observations/schema.js";
  * }
  * ```
  */
+/**
+ * Exhaustive list of reasons a bundle can be rejected during verification
+ * or apply. The single source for {@link BundleRejectReason}.
+ */
+export const BUNDLE_REJECT_REASONS = [
+	"manifest_missing",
+	"manifest_invalid",
+	"unsupported_format",
+	"meta_invalid",
+	"undeclared_store",
+	"missing_store",
+	"store_mismatch",
+	"data_key_invalid",
+	"count_mismatch",
+	"digest_mismatch",
+	"blob_missing",
+	"blob_hash_mismatch",
+	"decode_failed",
+	"observation_invalid",
+	"observation_source_invalid",
+	"observation_count_mismatch",
+	"observation_digest_mismatch",
+	"signature_missing",
+	"signature_invalid",
+] as const;
+
+export type BundleRejectReason = (typeof BUNDLE_REJECT_REASONS)[number];
+
 export type CorpusError =
 	| { kind: "not_found"; store_id: string; version: string; message?: string }
 	| { kind: "already_exists"; store_id: string; version: string }
@@ -54,7 +82,15 @@ export type CorpusError =
 	| { kind: "observation_not_found"; id: string }
 	| { kind: "transaction_aborted"; reason: "returned_err" | "threw" | "apply_batch_failed"; cause?: Error }
 	| { kind: "partial_commit"; ops_completed: number; ops_failed: number; cause: Error }
-	| { kind: "concurrent_modification"; store_id: string; version: string };
+	| { kind: "concurrent_modification"; store_id: string; version: string }
+	| {
+			kind: "bundle_rejected";
+			reason: BundleRejectReason;
+			message: string;
+			store_id?: string;
+			version?: string;
+	  }
+	| { kind: "bundle_not_found"; ref: string };
 
 /**
  * A discriminated union representing either success or failure.

@@ -422,6 +422,10 @@ export const parent_ref_schema: z.ZodType<ParentRef> = z.object({
 	role: z.string().optional(),
 });
 
+const valid_timestamp = z
+	.union([z.string(), z.date()])
+	.refine((v) => !Number.isNaN(new Date(v).getTime()), { message: "unparsable timestamp" });
+
 /**
  * Zod schema for the raw snapshot-meta shape as read from disk (file backend
  * `_meta.json`) or a database row (Cloudflare/D1 backend), before
@@ -434,8 +438,8 @@ export const raw_snapshot_meta_schema = z.object({
 	store_id: z.string(),
 	version: z.string(),
 	data_key: z.string(),
-	created_at: z.union([z.string(), z.date()]),
-	invoked_at: z.union([z.string(), z.date()]).nullish(),
+	created_at: valid_timestamp,
+	invoked_at: valid_timestamp.nullish(),
 	parents: z.union([z.string(), z.array(parent_ref_schema)]).nullish(),
 	tags: z.union([z.string(), z.array(z.string())]).nullish(),
 	content_hash: z.string().optional(),

@@ -201,7 +201,7 @@ export const manifest = {
 		{
 			id: "guards/file-list-stores-includes-empty",
 			file: "backend/file.ts",
-			find: "if ((await read_store_meta(store_id)).size > 0) ids.push(store_id);",
+			find: "if (store_meta.value.size > 0) ids.push(store_id);",
 			replace: "ids.push(store_id);",
 			guards: "file list_stores omits stores with no remaining metas (delete leaves an empty _meta.json)",
 		},

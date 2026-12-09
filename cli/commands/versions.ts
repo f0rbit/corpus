@@ -5,7 +5,7 @@ import { ok, err } from "../../types.js";
 import { resolve_backend } from "../resolve-backend.js";
 import { sniff_wrangler } from "../wrangler.js";
 import { load_cli_config } from "../load-config.js";
-import { serialize_meta } from "../meta.js";
+import { serialize_meta } from "../../meta-json.js";
 import { z } from "zod/v4";
 
 const date_schema = z.iso.datetime().transform((s) => new Date(s));

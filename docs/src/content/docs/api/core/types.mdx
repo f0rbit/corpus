@@ -153,7 +153,13 @@ type CorpusError =
   | { kind: 'invalid_config'; message: string }
   | { kind: 'validation_error'; cause: Error; message: string }
   | { kind: 'observation_not_found'; id: string }
+  | { kind: 'bundle_rejected'; reason: BundleRejectReason; message: string; store_id?: string; version?: string }
+  | { kind: 'bundle_not_found'; ref: string }
 ```
+
+`bundle_rejected`'s `reason` is one of `BUNDLE_REJECT_REASONS` (`BundleRejectReason`): a bundle verification or
+apply-time check failed — manifest, metadata, store/data-key, count/digest, blob, decode or signature checks, plus
+observation validity. `bundle_not_found` means a referenced bundle (by `bundle_id`) does not exist in the spool.
 
 | Kind | Description |
 |------|-------------|
@@ -166,6 +172,8 @@ type CorpusError =
 | `invalid_config` | Corpus configuration is invalid |
 | `validation_error` | Schema validation failed (for observations) |
 | `observation_not_found` | Requested observation ID doesn't exist |
+| `bundle_rejected` | Bundle verification or apply rejected the bundle (`reason` names the check) |
+| `bundle_not_found` | Referenced bundle doesn't exist in the spool |
 
 ---
 

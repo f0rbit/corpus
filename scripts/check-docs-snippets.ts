@@ -20,6 +20,7 @@ const specifier_map: readonly (readonly [string, string])[] = [
 	["@f0rbit/corpus/remote", "remote.ts"],
 	["@f0rbit/corpus/types", "types.ts"],
 	["@f0rbit/corpus/schema", "schema.ts"],
+	["@f0rbit/corpus/bundle", "bundle.ts"],
 	["@f0rbit/corpus", "index.ts"],
 ];
 
@@ -181,6 +182,7 @@ const write_workspace = async (dir: string, by_file: Map<string, Snippet>): Prom
 			];
 			const types_zero = [
 				"CorpusError",
+				"BundleRejectReason",
 				"SnapshotMeta",
 				"DataHandle",
 				"MetadataClient",
