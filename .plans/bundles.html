@@ -1,0 +1,1215 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>Plan: First-class bundles (@f0rbit/corpus/bundle)</title>
+    <style>
+      :root {
+        --bg: #0d1117;
+        --panel: #161b22;
+        --border: #30363d;
+        --text: #c9d1d9;
+        --muted: #8b949e;
+        --accent: #58a6ff;
+        --todo: #6e7681;
+        --doing: #d29922;
+        --done: #2ea043;
+        --blocked: #f85149;
+        --decision: #db61a2;
+      }
+      html, body {
+        background: var(--bg);
+        color: var(--text);
+        font: 14px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        margin: 0;
+        padding: 2rem;
+      }
+      main {
+        max-width: 1100px;
+        margin: 0 auto;
+      }
+      h1, h2, h3 {
+        color: var(--text);
+        border-bottom: 1px solid var(--border);
+        padding-bottom: 0.3em;
+      }
+      h1 { font-size: 1.8rem; }
+      h2 { font-size: 1.4rem; margin-top: 2.5rem; }
+      h3 { font-size: 1.1rem; border: none; padding: 0; margin-top: 1.5rem; }
+      h4 {
+        font-size: 0.8em;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        color: var(--muted);
+        margin: 0 0 0.3em 0;
+      }
+      code, pre {
+        font-family: "SF Mono", Menlo, monospace;
+        font-size: 0.9em;
+      }
+      code {
+        background: var(--panel);
+        padding: 1px 6px;
+        border-radius: 4px;
+      }
+      pre {
+        background: var(--panel);
+        padding: 12px;
+        border-radius: 6px;
+        overflow-x: auto;
+        border: 1px solid var(--border);
+      }
+      .badge {
+        display: inline-block;
+        padding: 2px 8px;
+        border-radius: 999px;
+        font-size: 0.75em;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+      }
+      .badge.todo { background: var(--todo); color: #fff; }
+      .badge.doing { background: var(--doing); color: #000; }
+      .badge.done { background: var(--done); color: #fff; }
+      .badge.blocked { background: var(--blocked); color: #fff; }
+      .badge.decision { background: var(--decision); color: #fff; }
+      .badge.recommended { background: var(--accent); color: #000; }
+      .root-cause {
+        background: var(--panel);
+        border-left: 3px solid var(--accent);
+        padding: 0.75rem 1rem;
+        border-radius: 0 6px 6px 0;
+        margin: 1rem 0;
+      }
+      .root-cause p {
+        margin: 0.4em 0;
+      }
+      .option {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 1rem 1.25rem;
+        margin: 1rem 0;
+        opacity: 0.85;
+      }
+      .option.recommended {
+        opacity: 1;
+        border-color: var(--accent);
+        box-shadow: 0 0 0 1px var(--accent) inset;
+      }
+      .option > header {
+        display: flex;
+        gap: 0.75rem;
+        align-items: center;
+        margin-bottom: 0.5rem;
+      }
+      .option h3 {
+        margin: 0;
+        flex: 1;
+      }
+      .option h4 {
+        margin-top: 0.9rem;
+      }
+      .philosophy-score th:first-child,
+      .philosophy-score td:first-child {
+        width: 35%;
+      }
+      .philosophy-score td:nth-child(2) {
+        font-family: "SF Mono", Menlo, monospace;
+        font-weight: 600;
+        width: 60px;
+        text-align: center;
+      }
+      .recommendation {
+        background: rgba(88, 166, 255, 0.08);
+        border-left: 3px solid var(--accent);
+        padding: 0.75rem 1rem;
+        border-radius: 0 6px 6px 0;
+        margin: 1.5rem 0;
+      }
+      .recommendation h3 {
+        margin-top: 0;
+        border: none;
+        padding: 0;
+      }
+      .task {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 1rem 1.25rem;
+        margin: 1rem 0;
+      }
+      .task > header {
+        display: flex;
+        gap: 0.75rem;
+        align-items: center;
+        margin-bottom: 0.75rem;
+      }
+      .task h3 {
+        margin: 0;
+        flex: 1;
+      }
+      .meta {
+        display: grid;
+        grid-template-columns: max-content 1fr;
+        gap: 0.4em 1em;
+        font-size: 0.85em;
+        color: var(--muted);
+        margin: 0 0 0.75rem 0;
+      }
+      .meta dt {
+        font-weight: 600;
+        color: var(--text);
+      }
+      .meta dd {
+        margin: 0;
+      }
+      .task section {
+        margin-top: 0.75rem;
+      }
+      .proof {
+        background: rgba(46, 160, 67, 0.08);
+        border-left: 3px solid var(--done);
+        padding: 0.5rem 0.75rem;
+        border-radius: 0 6px 6px 0;
+      }
+      .empty-proof {
+        background: rgba(110, 118, 129, 0.08);
+        border-left: 3px solid var(--todo);
+        padding: 0.5rem 0.75rem;
+        color: var(--muted);
+        font-style: italic;
+        border-radius: 0 6px 6px 0;
+      }
+      .adversary {
+        background: rgba(219, 97, 162, 0.08);
+        border-left: 3px solid var(--decision);
+        padding: 0.5rem 0.75rem;
+        border-radius: 0 6px 6px 0;
+      }
+      .adversary ul {
+        margin: 0.3em 0;
+        padding-left: 1.5em;
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        margin: 1em 0;
+      }
+      th, td {
+        padding: 0.5em 0.75em;
+        text-align: left;
+        border-bottom: 1px solid var(--border);
+      }
+      th {
+        font-weight: 600;
+        color: var(--muted);
+        font-size: 0.8em;
+        text-transform: uppercase;
+      }
+      a { color: var(--accent); }
+      .phase {
+        margin: 2rem 0;
+        padding-left: 1rem;
+        border-left: 3px solid var(--accent);
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>Plan: First-class bundles (@f0rbit/corpus/bundle)</h1>
+        <span class="badge done">shipped in 0.11.0 (PR #69, squash ffff56a; release v0.11.0)</span>
+        <p>
+          Adds a new Bun/Node-only entry point, <code>@f0rbit/corpus/bundle</code>. A bundle is a self-contained, verifiable,
+          optionally signed set of snapshots <em>and observations</em>. A producer builds it offline, a transport carries it, and
+          a consumer replays it into its own backend with <code>copy()</code>. The plan covers two new <code>CorpusError</code>
+          variants (breaking, released as <strong>0.11.0</strong> in the same PR), observation support in <code>copy()</code>,
+          the bundle format (a file-backend tree plus a versioned manifest), <code>build_bundle</code> / <code>open_bundle</code> /
+          <code>apply_bundle</code>, a <code>BundleTransport</code> port with memory and local-spool implementations, a
+          <code>drain()</code> importer loop, Ed25519 signing built on WebCrypto, and three generic replication laws in
+          <code>@f0rbit/corpus/testing</code>. Source: issue <a href="https://github.com/f0rbit/corpus/issues/66">#66</a>. It builds
+          on <a href="https://github.com/f0rbit/corpus/issues/67">#67</a> (batched <code>copy()</code>,
+          <code>Store.get_by_meta</code>, file-backend meta cache), merged on main as <code>a9cccca</code> (PR #68).
+        </p>
+        <p><strong>Revision 2:</strong> incorporates the user's answers to the 12 open questions (see <a href="#decision-log">decision log</a>) and #67's final API names. <strong>Approved by the user.</strong> Devpad tasks: phase 1 <code>task_eb94fdff-775a-48a3-9ad4-c38681f8286c</code>, phase 2 <code>task_ef94afe9-3c1a-4b51-a4ed-2f5ca4d7d002</code>, phase 3 <code>task_cfa8ee32-6d46-42d5-9812-73fe762b65af</code>, phase 4 <code>task_84d061b9-2d20-4892-95d7-12fd62bd5d9c</code>.</p>
+      </header>
+
+      <section id="root-cause">
+        <h2>Root cause</h2>
+        <div class="root-cause">
+          <p><strong>Stated goal:</strong> move hackertui's generic bundle code (build, open, apply, transport, laws, signing slot) into corpus.</p>
+          <p><strong>Underlying need:</strong> corpus can replicate between two backends only when one process can reach both (<code>copy(source, dest)</code>), and even then it skips observations. Nothing supports <em>disconnected or one-way</em> replication, where the receiver cannot query the sender and must decide from the artifact alone whether it is complete, authentic, and safe to write. That needs: (1) a self-describing container whose manifest <em>binds</em> every metadata field, every observation row, and every blob byte; (2) a verification gate that must run before any write; (3) a crash-safe handoff queue whose ack records whether a bundle was applied or permanently rejected; and (4) a replication primitive that carries observations idempotently.</p>
+          <p><strong>Why this matters:</strong> a verbatim port carries over a manifest hash over sorted <code>content_hash</code>es only. <code>copy()</code> replicates <code>store_id</code>, <code>data_key</code>, <code>parents</code>, <code>tags</code> and <code>entity_key</code> verbatim, and none of those are covered by that hash. A tampered bundle could pass the check and write into stores it never declared, or point metadata at a destination blob with different content. Across a data diode, where the producer is the less-trusted side, that is the threat model. Observations written as raw rows also bypass <code>observations.put</code>'s id validation, so the bundle gate has to re-check them.</p>
+        </div>
+      </section>
+
+      <section id="alternatives">
+        <h2>Alternatives considered</h2>
+
+        <article class="option recommended" id="option-1">
+          <header>
+            <h3>Option 1: Directory bundle (file-backend tree + versioned manifest) as a new <code>/bundle</code> entry point</h3>
+            <span class="badge recommended">recommended</span>
+          </header>
+          <p>
+            A bundle is a directory containing a corpus file-backend tree (snapshots plus <code>_observations.json</code>) and a
+            strict, Zod-validated <code>manifest.json</code> with <code>format: "corpus-bundle"</code> and
+            <code>format_version: 1</code>. The manifest records per-store <code>{ snapshot_count, digest }</code>, an
+            <code>observations</code> section <code>{ count, digest, source_stores }</code>, app-defined <code>meta</code>
+            (validated by a required <code>SchemaLike&lt;M&gt;</code>), and an optional signature. <code>build_bundle</code> stages
+            into <code>&lt;root&gt;.building</code> through a caller-supplied <code>fill(staging: Backend)</code>, then renames
+            atomically. <code>open_bundle</code> runs full verification and returns a <em>branded</em>
+            <code>VerifiedBundle&lt;M&gt;</code>. <code>apply_bundle</code> accepts only that brand and is a thin wrapper over
+            <code>copy(..., { observations: true })</code>. Rejections are a new <code>CorpusError</code> variant,
+            <code>bundle_rejected</code>. Everything ships from <code>@f0rbit/corpus/bundle</code> and is never reachable from the
+            main barrel or <code>/cloudflare</code>.
+          </p>
+
+          <h4>Real-world examples</h4>
+          <ul>
+            <li><strong>BagIt (RFC 8493, Library of Congress)</strong>: a directory with a payload plus <code>manifest-sha256.txt</code>, used for offline archival transfer. The receiver validates completeness and fixity from the bag alone. <a href="https://datatracker.ietf.org/doc/html/rfc8493">source</a></li>
+            <li><strong>OCI Image Layout</strong>: a directory with a versioned <code>oci-layout</code> marker, <code>index.json</code>, and content-addressed blobs. It can be tarred for single-blob transports without changing the logical format. <a href="https://github.com/opencontainers/image-spec/blob/main/image-layout.md">source</a></li>
+            <li><strong>Maildir</strong>: <code>tmp/ → new/ → cur/</code> atomic renames, so a crashed writer never produces a half-delivered message. This is the model for the local spool. <a href="https://cr.yp.to/proto/maildir.html">source</a></li>
+            <li><strong>Debian <code>InRelease</code></strong>: signs a manifest of hashes, so one signature transitively covers every file. This is the model for signing. <a href="https://wiki.debian.org/DebianRepository/Format">source</a></li>
+          </ul>
+
+          <h4>Pros</h4>
+          <ul>
+            <li><code>open_bundle</code> returns an ordinary file <code>Backend</code>, so <code>apply_bundle</code> is <code>copy()</code>. It inherits #67's batched path (<code>batch</code> / <code>batch_size</code>, one destination listing per store, chunked <code>apply_batch</code>) and the new observation pass.</li>
+            <li>Digests cover every metadata field and every observation row, blobs are re-hashed on open, and the signature covers the canonical manifest. One signature therefore authenticates every byte.</li>
+            <li>The <code>VerifiedBundle</code> brand makes "verify before apply" a compile-time rule.</li>
+            <li><code>bundle_rejected</code> (permanent, so ack rejected) versus every other <code>CorpusError</code> kind (transient, so leave pending) becomes an exhaustive switch in <code>drain()</code>.</li>
+            <li><code>format_version</code> leaves room for a single-file archive encoding later.</li>
+          </ul>
+
+          <h4>Cons</h4>
+          <ul>
+            <li>The wire format inherits the file backend's on-disk layout. A future layout change needs a <code>format_version</code> bump plus a v1 reader. #67 kept the layout unchanged: its cache is in-process only and uses write-temp-then-rename.</li>
+            <li>Core bundle tests need temp dirs. The memory transport removes fs only from consumers' importer tests.</li>
+            <li>Open-time verification is O(total bytes), which is deliberate.</li>
+            <li>New <code>CorpusError</code> variants are a breaking change (user-accepted, see D4).</li>
+          </ul>
+
+          <h4>Philosophy alignment</h4>
+          <table class="philosophy-score">
+            <thead>
+              <tr>
+                <th>Principle</th>
+                <th>Score</th>
+                <th>Notes</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Single source of truth</td>
+                <td>5/5</td>
+                <td>The manifest Zod schema produces the type. Manifest sections are <em>derived</em> from the staged backend after <code>fill</code>. Build and open share one digest module. <code>serialize_meta</code> and <code>observation_to_row</code> are the single canonical serializers. <code>BUNDLE_REJECT_REASONS</code> is a <code>const</code> array that feeds the type, the testing failure generator, and the CLI.</td>
+              </tr>
+              <tr>
+                <td>Strictest types possible</td>
+                <td>5/5</td>
+                <td>Literal <code>format_version: 1</code>, literal reject-reason union, branded <code>BundleRef</code>, <code>strictObject</code> manifest, and a regex-constrained <code>bundle_id</code>. <code>CopySummary.observations</code> is present only when requested.</td>
+              </tr>
+              <tr>
+                <td>Compiler catches bugs</td>
+                <td>5/5</td>
+                <td><code>apply_bundle(VerifiedBundle)</code>. Every existing exhaustive <code>CorpusError</code> switch (CLI <code>format_error</code>, <code>error_path_exhaustive</code> tables) is forced by the compiler to handle the new variants.</td>
+              </tr>
+              <tr>
+                <td>Inferred types propagate</td>
+                <td>4/5</td>
+                <td><code>M</code> flows from <code>meta_schema</code> to <code>VerifiedBundle&lt;M&gt;</code> to <code>on_applied</code>. <code>fill</code>'s <code>E</code> joins the build result. Annotation remains at <code>fill</code>'s <code>Backend</code> parameter.</td>
+              </tr>
+              <tr>
+                <td>In-memory repositories</td>
+                <td>4/5</td>
+                <td>Transport port with memory and spool implementations under one contract suite. Laws are injected, and their fails-when-violated tests are in-memory. Bundles themselves are fs-only.</td>
+              </tr>
+            </tbody>
+          </table>
+        </article>
+
+        <article class="option" id="option-2">
+          <header>
+            <h3>Option 2: Single-file archive bundle with a read-only Backend adapter</h3>
+          </header>
+          <p>A bundle is one blob (length-prefixed container or ustar, optionally compressed): manifest entry first, then an index and content blobs. A read-only <code>Backend</code> adapter serves <code>copy()</code> straight from the archive.</p>
+          <h4>Real-world examples</h4>
+          <ul>
+            <li><strong>git bundle</strong>: a single file of refs plus a packfile for offline transfer, checked with <code>git bundle verify</code>. <a href="https://git-scm.com/docs/git-bundle">source</a></li>
+            <li><strong><code>docker save</code> / <code>docker load</code></strong>: tarballs an image for air-gapped registries. <a href="https://docs.docker.com/reference/cli/docker/image/save/">source</a></li>
+          </ul>
+          <h4>Pros</h4>
+          <ul>
+            <li>One atomic unit for blob-moving transports such as a diode or an R2 object. It could be produced inside a Worker.</li>
+            <li>Owns its layout, so it is independent of the file backend's <code>/ → _</code> aliasing and any future layout change.</li>
+            <li>Fully in-memory tests are possible.</li>
+          </ul>
+          <h4>Cons</h4>
+          <ul>
+            <li>About 400 or more extra lines, and a new read-only backend that must pass both contract suites and both equivalence models (including observations).</li>
+            <li>Either a tar dependency or a hand-rolled binary format that corpus versions and fuzzes forever.</li>
+            <li>The diode transport that would justify it isn't scheduled (YAGNI). <code>format_version</code> reserves the path.</li>
+          </ul>
+          <h4>Philosophy alignment</h4>
+          <table class="philosophy-score">
+            <thead><tr><th>Principle</th><th>Score</th><th>Notes</th></tr></thead>
+            <tbody>
+              <tr><td>Single source of truth</td><td>4/5</td><td>The archive index and the manifest both describe contents.</td></tr>
+              <tr><td>Strictest types possible</td><td>4/5</td><td>The binary offset parsing surface is untyped.</td></tr>
+              <tr><td>Compiler catches bugs</td><td>4/5</td><td>Container bugs are runtime-only.</td></tr>
+              <tr><td>Inferred types propagate</td><td>4/5</td><td>Same as option 1.</td></tr>
+              <tr><td>In-memory repositories</td><td>5/5</td><td>Bundles can be <code>Uint8Array</code>s end to end.</td></tr>
+            </tbody>
+          </table>
+        </article>
+
+        <article class="option" id="option-3">
+          <header>
+            <h3>Option 3: Minimal core (<code>CopyOpts.after</code> + exported digest helpers + docs recipe)</h3>
+          </header>
+          <p>Corpus ships only <code>CopyOpts.after/before</code>, a digest helper and a verify helper. Manifest, spool, ack, laws and signing stay in apps.</p>
+          <h4>Real-world examples</h4>
+          <ul>
+            <li><strong>restic <code>copy</code> + <code>check</code></strong>: the tool provides primitives and users script the queueing around them. <a href="https://restic.readthedocs.io/en/stable/045_working_with_repos.html">source</a></li>
+            <li><strong>rclone <code>copy</code> / <code>check</code></strong>: same split. <a href="https://rclone.org/commands/rclone_check/">source</a></li>
+          </ul>
+          <h4>Pros</h4>
+          <ul><li>Roughly 80 lines, with no new entry point and no breaking error change.</li></ul>
+          <h4>Cons</h4>
+          <ul>
+            <li>Every consumer re-derives the crash-safe parts: staging rename, spool, ack-after-apply, and rejected-vs-transient.</li>
+            <li>Nothing forces verify-before-apply, so the integrity hole stays open by default.</li>
+            <li>No shared laws.</li>
+          </ul>
+          <h4>Philosophy alignment</h4>
+          <table class="philosophy-score">
+            <thead><tr><th>Principle</th><th>Score</th><th>Notes</th></tr></thead>
+            <tbody>
+              <tr><td>Single source of truth</td><td>3/5</td><td>Each app defines its own manifest.</td></tr>
+              <tr><td>Strictest types possible</td><td>3/5</td><td>Corpus has no manifest type.</td></tr>
+              <tr><td>Compiler catches bugs</td><td>2/5</td><td>Verify-before-apply is convention only.</td></tr>
+              <tr><td>Inferred types propagate</td><td>3/5</td><td>Neutral.</td></tr>
+              <tr><td>In-memory repositories</td><td>3/5</td><td>No shared transport port.</td></tr>
+            </tbody>
+          </table>
+        </article>
+
+        <article class="option" id="option-4">
+          <header>
+            <h3>Option 4: Separate package <code>@f0rbit/corpus-bundle</code></h3>
+          </header>
+          <p>Same design as option 1, published as its own package that depends on <code>@f0rbit/corpus</code> and <code>/file</code>.</p>
+          <h4>Real-world examples</h4>
+          <ul>
+            <li><strong>drizzle-kit vs drizzle-orm</strong>: tooling split from the runtime library. <a href="https://orm.drizzle.team/docs/kit-overview">source</a></li>
+            <li><strong>Litestream</strong>: SQLite replication shipped as a separate tool. <a href="https://litestream.io/">source</a></li>
+          </ul>
+          <h4>Pros</h4>
+          <ul><li>Independent releases, isolation by package boundary.</li></ul>
+          <h4>Cons</h4>
+          <ul>
+            <li>Corpus is deliberately single-package. This means a workspace conversion or a new repo with its own CI, lint, vault and branch-protection setup.</li>
+            <li>The laws and the <code>CorpusError</code> variants must live in corpus anyway, so the feature would be split across two packages.</li>
+            <li><code>apply_bundle</code> is coupled to <code>copy()</code> semantics, so changes would need cross-package release coordination.</li>
+          </ul>
+          <h4>Philosophy alignment</h4>
+          <table class="philosophy-score">
+            <thead><tr><th>Principle</th><th>Score</th><th>Notes</th></tr></thead>
+            <tbody>
+              <tr><td>Single source of truth</td><td>3/5</td><td>Needs internal serializers exported publicly, or duplicated.</td></tr>
+              <tr><td>Strictest types possible</td><td>5/5</td><td>Same as option 1.</td></tr>
+              <tr><td>Compiler catches bugs</td><td>4/5</td><td>Version skew between packages surfaces at runtime.</td></tr>
+              <tr><td>Inferred types propagate</td><td>4/5</td><td>Same as option 1.</td></tr>
+              <tr><td>In-memory repositories</td><td>4/5</td><td>Same as option 1.</td></tr>
+            </tbody>
+          </table>
+        </article>
+
+        <section class="recommendation">
+          <h3>Recommendation: Option 1</h3>
+          <p>
+            Option 1 averages <strong>4.6</strong>, compared with option 2 at 4.2, option 4 at 4.0, and option 3 at 2.8. It reuses the file
+            backend and <code>copy()</code> (no new backend that would have to pass four suites), enforces verify-before-apply
+            through the brand, and follows the <code>/file</code> / <code>/remote</code> entry-point isolation precedent. Option 2's
+            single-blob advantage is reserved via <code>format_version</code>.
+          </p>
+        </section>
+      </section>
+
+      <section id="affected-areas">
+        <h2>Affected areas</h2>
+        <table>
+          <thead>
+            <tr>
+              <th>Path</th>
+              <th>Change</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td><code>types.ts</code></td><td>modify: <code>BUNDLE_REJECT_REASONS</code> const + <code>BundleRejectReason</code>. <code>CorpusError</code> gains <code>bundle_rejected</code> and <code>bundle_not_found</code> (BREAKING). Export the new types from <code>index.ts</code> and <code>cloudflare.ts</code> (types only)</td></tr>
+            <tr><td><code>testing/register.ts</code>, <code>tests/unit/testing-failure.test.ts</code>, <code>tests/property/corpus-error-paths.test.ts</code></td><td>modify: failure generators for the 2 new variants, kind list, provoke-table entries</td></tr>
+            <tr><td><code>cli/output.ts</code>, <code>tests/unit/cli-output.test.ts</code></td><td>modify: <code>format_error</code> arms for the new variants</td></tr>
+            <tr><td><code>observations/storage.ts</code></td><td>modify: add <code>observation_to_row(obs)</code>, the inverse of <code>row_to_observation</code> (pure, Workers-safe)</td></tr>
+            <tr><td><code>canonical-json.ts</code> (new, root)</td><td>new: <code>canonical_json(value) → Result&lt;string&gt;</code>, Workers-safe, shared by <code>copy()</code> (observation conflict check) and bundle digests</td></tr>
+            <tr><td><code>meta-json.ts</code> (moved from <code>cli/meta.ts</code>)</td><td>move: <code>serialize_meta</code> + <code>JsonSnapshotMeta</code>. Re-point <code>cli/commands/*</code> imports and delete <code>cli/meta.ts</code></td></tr>
+            <tr><td><code>copy.ts</code></td><td>modify (on top of #67): <code>CopyOpts.after?/before?</code>, <code>CopyOpts.observations?: boolean</code>, optional <code>CopySummary.observations</code> and <code>store_done.observations</code></td></tr>
+            <tr><td><code>bundle.ts</code>, <code>bundle/{types,manifest,build,open,apply,transport,memory-transport,spool,drain,sign}.ts</code></td><td>new: the <code>@f0rbit/corpus/bundle</code> entry</td></tr>
+            <tr><td><code>testing/laws/replication.ts</code>, <code>testing/laws/index.ts</code></td><td>new/modify: <code>law.apply_idempotent</code>, <code>law.apply_commutative</code>, <code>law.replay_rebuilds</code> (injected, no <code>bundle/</code> import)</td></tr>
+            <tr><td><code>package.json</code>, <code>tsconfig.build.json</code>, <code>scripts/check-docs-snippets.ts</code></td><td>modify: <code>"./bundle"</code> export, build includes, docs specifier mapping, version <code>0.11.0</code></td></tr>
+            <tr><td><code>tests/integration/{copy,bundle-*}.test.ts</code>, <code>tests/property/{copy-laws,observation-utils,bundle-laws}.test.ts</code>, <code>tests/unit/{entry-isolation,testing-laws-replication}.test.ts</code>, <code>tests/mutations/bundle.ts</code></td><td>new/modified tests and mutation manifest</td></tr>
+            <tr><td><code>docs/src/content/docs/guides/bundles.mdx</code>, <code>testing/laws.mdx</code>, <code>api/core/types.mdx</code>, copy/observations docs, <code>astro.config.mjs</code>, <code>README.md</code>, <code>AGENTS.md</code></td><td>new guide, error-variant docs, copy observation docs, laws section, sidebar, README, AGENTS</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section id="architecture-decisions">
+        <h2>Architecture decisions</h2>
+
+        <h3 id="decision-log">Decision log (user answers, revision 2)</h3>
+        <table>
+          <thead><tr><th>#</th><th>Question</th><th>Decision</th><th>Where it lands</th></tr></thead>
+          <tbody>
+            <tr><td>D1</td><td>Build API</td><td><code>fill(staging: Backend)</code></td><td>AD-6, task 2.2</td></tr>
+            <tr><td>D2</td><td>Custom data keys</td><td>Reject non-default layout in v1</td><td>AD-4, task 2.3</td></tr>
+            <tr><td>D3</td><td>Blob verification</td><td>Always re-hash every blob on open</td><td>AD-3, task 2.3</td></tr>
+            <tr><td>D4</td><td>Error type</td><td><strong>New <code>CorpusError</code> variants</strong> (breaking), not a separate union</td><td>AD-5, task 1.1, release notes</td></tr>
+            <tr><td>D5</td><td><code>drain()</code></td><td>Ship it</td><td>AD-8, task 3.3</td></tr>
+            <tr><td>D6</td><td>Transport shape</td><td><code>locate(ref) → path</code></td><td>AD-7</td></tr>
+            <tr><td>D7</td><td>Signing</td><td>WebCrypto Ed25519. A verifier present means unsigned bundles are rejected. minisign deferred</td><td>AD-9, task 4.1</td></tr>
+            <tr><td>D8</td><td>Meta schema</td><td>Required at build and open</td><td>AD-6, AD-3</td></tr>
+            <tr><td>D9</td><td>Law names</td><td>Generic: <code>apply_idempotent</code>, <code>apply_commutative</code>, <code>replay_rebuilds</code></td><td>AD-10, task 4.2</td></tr>
+            <tr><td>D10</td><td>Spool retention</td><td>Explicit <code>prune()</code> only</td><td>AD-7</td></tr>
+            <tr><td>D11</td><td>Observations</td><td><strong>Supported in v1</strong>: carried, digested, verified, and copied idempotently</td><td>AD-2, AD-3, AD-13, phase 1 + 2</td></tr>
+            <tr><td>D12</td><td>Release</td><td>0.11.0 bump + release in the feature PR</td><td>task 4.4</td></tr>
+          </tbody>
+        </table>
+
+        <h3>AD-1: Manifest format v1</h3>
+        <pre>{
+  format: "corpus-bundle",                    // literal
+  format_version: 1,                          // literal; unknown → bundle_rejected "unsupported_format"
+  bundle_id: string,                          // /^[A-Za-z0-9_-]{1,128}$/ — used as a directory name by the spool
+  created_at: string,                         // ISO-8601 from the injected clock
+  stores: Record&lt;store_id, {                // store_id: no "/", not starting with "_" or "."
+    snapshot_count: number,                   // int &gt;= 0
+    digest: string,                           // "sha256:&lt;hex&gt;" of canonical_json(serialize_meta[] sorted by version)
+  }&gt;,
+  observations: {                             // always present; count 0 ⇒ digest of "[]", source_stores []
+    count: number,
+    digest: string,                           // "sha256:&lt;hex&gt;" of canonical_json(observation_to_row[] sorted by id)
+    source_stores: string[],                  // sorted, unique source.store_id over all observations
+  },
+  meta: unknown,                              // app-defined; validated by required SchemaLike&lt;M&gt; at build AND open
+  signature?: { alg: string, key_id: string, value: string /* base64 */ },
+}</pre>
+        <p>
+          The top level is a <code>z.strictObject</code> (<code>zod/v4</code>). <code>bundle_id</code> defaults to
+          <code>&lt;yyyymmddThhmmssZ&gt;-&lt;8 hex&gt;</code> from the injected clock and random source, so ids sort by time.
+          The signing payload is <code>utf8(canonical_json(manifest without signature))</code>. <code>canonical_json</code> sorts
+          keys recursively, uses no whitespace, and rejects non-finite numbers, <code>undefined</code> and non-plain objects.
+        </p>
+
+        <h3>AD-2: Integrity binds all metadata, all observation rows, and all blob bytes</h3>
+        <p>
+          Store digests cover each snapshot's full serialized meta. The observation digest covers each full storage row (id, type,
+          source pointer, content, confidence, observed_at, created_at, derived_from, entity_key) through
+          <code>observation_to_row</code>. <code>content_hash</code> is the SHA-256 of the encoded bytes
+          (<code>corpus.ts</code> <code>compute_hash(bytes)</code>), and <code>open_bundle</code> re-hashes every blob. One
+          manifest signature therefore authenticates every byte. Merkle trees are deferred.
+        </p>
+
+        <h3>AD-3: <code>open_bundle</code> verification order (all before any write; first failure wins)</h3>
+        <pre>open_bundle&lt;M&gt;(root, {
+  meta_schema: SchemaLike&lt;M&gt;;                          // required (D8)
+  stores?: StoreDefinition&lt;string, unknown&gt;[];       // allowlist + codec validation
+  observation_types?: ObservationTypeDef&lt;unknown&gt;[];  // allowlist + content validation
+  verifier?: BundleVerifier;                         // phase 4; present ⇒ signature required
+  concurrency?: number;
+}): Promise&lt;Result&lt;VerifiedBundle&lt;M&gt;, CorpusError&gt;&gt;</pre>
+        <ol>
+          <li>Manifest: <code>manifest_missing</code> / <code>manifest_invalid</code> / <code>unsupported_format</code> / <code>meta_invalid</code>.</li>
+          <li>If a <code>verifier</code> is set: <code>signature_missing</code> / <code>signature_invalid</code>. This runs before any data read.</li>
+          <li>Store sets: on-disk <code>list_stores</code> must equal manifest stores (<code>undeclared_store</code> / <code>missing_store</code>). If an allowlist is given, manifest stores ∪ <code>observations.source_stores</code> must be a subset of it (<code>undeclared_store</code>).</li>
+          <li>Per store, one <code>metadata.list</code>: <code>meta.store_id</code> equals the directory (<code>store_mismatch</code>), <code>data_key === `${store_id}/${content_hash}`</code> (<code>data_key_invalid</code>, D2), then count (<code>count_mismatch</code>) and digest (<code>digest_mismatch</code>).</li>
+          <li>Per snapshot (bounded <code>parallel_map</code>): <code>create_store(backend, def).get_handle_by_meta(meta)</code> (#67), then <code>bytes()</code> once (<code>blob_missing</code>). Check <code>compute_hash(bytes) === content_hash</code> (<code>blob_hash_mismatch</code>, D3). If a definition is passed: <code>content_type</code> matches and <code>codec.decode(bytes)</code> succeeds (<code>decode_failed</code>). For stores without a definition, the store is created with <code>binary_codec()</code>, so only bytes are read.</li>
+          <li>Observations, one <code>observations.query()</code> of the bundle backend mapped through <code>observation_to_row</code>: every id passes <code>observation_id_schema</code> (<code>observation_invalid</code>, because raw-row writes bypass <code>observations.put</code>'s id check). Every <code>source.store_id</code> is in <code>source_stores</code> (<code>observation_source_invalid</code>). If <code>observation_types</code> is given: the type is listed and the content passes <code>schema.safeParse</code> (<code>observation_invalid</code>). Then count (<code>observation_count_mismatch</code>) and digest (<code>observation_digest_mismatch</code>). An observation's source <em>version</em> need not exist in the bundle, because an incremental bundle may annotate a snapshot the receiver already has (dangling pointers are already legal corpus semantics).</li>
+        </ol>
+        <p>
+          Note: the file backend reads a corrupt <code>_observations.json</code> as <code>[]</code> (swallowed parse error). With a
+          manifest count &gt; 0 this is caught as a count mismatch. With a manifest count of 0 the junk file is inert, because
+          nothing gets applied. This case gets a test, and the code does not try to fix it.
+        </p>
+
+        <h3>AD-4: Only default data-key layouts in v1 (D2)</h3>
+        <p>With a custom <code>data_key_fn</code>, a hostile bundle could reuse a destination key that holds different content. <code>copy()</code> skips existing keys, so the destination would end up with metadata whose <code>content_hash</code> doesn't match its blob. Requiring <code>${store_id}/${content_hash}</code> makes key equality imply content equality.</p>
+
+        <h3>AD-5: Two new <code>CorpusError</code> variants (D4, BREAKING)</h3>
+        <pre>export const BUNDLE_REJECT_REASONS = [
+  "manifest_missing", "manifest_invalid", "unsupported_format", "meta_invalid",
+  "undeclared_store", "missing_store", "store_mismatch", "data_key_invalid",
+  "count_mismatch", "digest_mismatch", "blob_missing", "blob_hash_mismatch", "decode_failed",
+  "observation_invalid", "observation_source_invalid", "observation_count_mismatch", "observation_digest_mismatch",
+  "signature_missing", "signature_invalid",
+] as const;
+export type BundleRejectReason = (typeof BUNDLE_REJECT_REASONS)[number];
+
+type CorpusError =
+  | ... // existing 12
+  | { kind: "bundle_rejected"; reason: BundleRejectReason; message: string; store_id?: string; version?: string }
+  | { kind: "bundle_not_found"; ref: string };</pre>
+        <p>
+          These live in <code>types.ts</code> (Workers-safe; types only, plus one const array). Ripple, which the compiler mostly
+          enforces: <code>testing/register.ts</code> gains two <code>failure(CORPUS_ERROR_BRAND, ...)</code> generators
+          (<code>fc.constantFrom(...BUNDLE_REJECT_REASONS)</code>). <code>tests/unit/testing-failure.test.ts</code> kind list and
+          predicates. <code>tests/property/corpus-error-paths.test.ts</code> gets provoke entries (<code>cannot_surface</code>
+          stubs, since core store/corpus APIs never emit them). <code>cli/output.ts</code> <code>format_error</code> arms render
+          <code>bundle rejected (&lt;reason&gt;): &lt;message&gt;</code> and <code>bundle not found: &lt;ref&gt;</code>. Error-variant docs.
+          The AGENTS.md "12 variants" count becomes 14. The release notes get a <strong>Breaking</strong> callout. Nothing else in
+          core produces these variants, so the per-file coverage floor is met by the bundle tests.
+        </p>
+
+        <h3>AD-6: One <code>fill</code> primitive (D1, D8)</h3>
+        <pre>build_bundle&lt;M, E&gt;(opts: {
+  root: string;
+  meta_schema: SchemaLike&lt;M&gt;;
+  meta: M;
+  fill: (staging: Backend) =&gt; Promise&lt;Result&lt;unknown, E&gt;&gt;;
+  signer?: BundleSigner;   // phase 4
+  clock?: () =&gt; Date;
+  bundle_id?: string;
+}): Promise&lt;Result&lt;BuiltBundle&lt;M&gt;, CorpusError | E&gt;&gt;</pre>
+        <p>
+          Payload mode: <code>fill</code> builds a corpus over <code>staging</code>, and every <code>tx.put</code> and
+          <code>tx.observe</code> runs inside one <code>corpus.transaction</code>, which ends in one <code>apply_batch</code>.
+          Observations put inside the transaction get stable caller-supplied ids in the recommended recipe. Export mode:
+          <code>copy(local, staging, { stores, after: watermark, observations: true })</code>. Meta is validated as
+          <code>meta_schema.safeParse(JSON.parse(canonical_json(meta)))</code>, so values that are not JSON-safe fail at build
+          time. Stale <code>&lt;root&gt;.building</code> is removed first. If <code>&lt;root&gt;</code> exists, the build fails
+          with <code>invalid_config</code>. Any failure after staging starts removes <code>.building</code> and returns the original
+          error.
+        </p>
+
+        <h3>AD-7: Transport port + Maildir spool (D6, D10)</h3>
+        <pre>type BundleRef = string &amp; { readonly __brand: "BundleRef" };   // == bundle_id
+type BundleOutcome = { kind: "done" } | { kind: "rejected"; reason: BundleRejectReason; message: string };
+type BundleTransport = {
+  send: (bundle_root: string) =&gt; Promise&lt;Result&lt;BundleRef, CorpusError&gt;&gt;;
+  list_pending: () =&gt; Promise&lt;Result&lt;BundleRef[], CorpusError&gt;&gt;;      // sorted by (created_at, bundle_id)
+  locate: (ref: BundleRef) =&gt; Promise&lt;Result&lt;string, CorpusError&gt;&gt;;    // pending only; else bundle_not_found
+  ack: (ref: BundleRef, outcome: BundleOutcome) =&gt; Promise&lt;Result&lt;void, CorpusError&gt;&gt;;
+};</pre>
+        <p>
+          The spool uses <code>&lt;spool&gt;/{tmp,inbox,done,rejected}</code>. <code>send</code> parses the manifest (schema only)
+          for the id, copies into <code>tmp/&lt;id&gt;.&lt;nonce&gt;</code>, then renames into <code>inbox/&lt;id&gt;</code>. Re-sending
+          an id that is already in the inbox returns <code>ok</code>. <code>ack</code> writes <code>.ack.json</code>
+          (<code>{ outcome, acked_at }</code>) inside the bundle directory, then renames it into <code>done/</code> or
+          <code>rejected/</code>, so the record and the transition happen in one atomic rename. A repeat ack returns
+          <code>ok</code>. An unknown ref returns <code>bundle_not_found</code>. <code>recover_spool(root)</code> sweeps
+          <code>tmp/</code>. <code>prune({ root, older_than_ms, clock? })</code> reads <code>acked_at</code> and is only ever called
+          explicitly (D10). Single consumer per spool, with no cross-process locking.
+        </p>
+
+        <h3>AD-8: <code>drain()</code> (D5)</h3>
+        <pre>drain&lt;M, E&gt;(transport, dest: Backend, opts: {
+  open: OpenBundleOpts&lt;M&gt;;
+  apply?: Omit&lt;ApplyBundleOpts, "stores"&gt;;
+  on_applied?: (bundle: VerifiedBundle&lt;M&gt;, summary: ApplySummary) =&gt; Promise&lt;Result&lt;void, E&gt;&gt;;
+  limit?: number;
+}): Promise&lt;Result&lt;DrainSummary, CorpusError | E&gt;&gt;</pre>
+        <p>Bundles are processed in <code>list_pending</code> order. For each: <code>locate</code>, then <code>open_bundle</code>. A <code>bundle_rejected</code> error leads to <code>ack(rejected)</code> and the loop continues. Every other <code>CorpusError</code> kind stops the drain with no ack. This is an exhaustive switch over all 14 kinds with a <code>never</code> default, so a 15th variant forces a decision. Otherwise <code>apply_bundle</code>, then <code>on_applied</code>, then <code>ack(done)</code>. Any error stops the drain with no ack, so the bundle is re-applied later and projections must be idempotent.</p>
+
+        <h3>AD-9: Signing (D7)</h3>
+        <p>
+          <code>BundleSigner { sign(payload) → Result&lt;BundleSignature&gt; }</code>,
+          <code>BundleVerifier { verify(payload, sig) → Result&lt;void&gt; }</code>, <code>ed25519_signer({ key, key_id })</code>,
+          <code>ed25519_verifier({ keys: Record&lt;key_id, CryptoKey&gt; })</code> on <code>crypto.subtle</code>
+          <code>"Ed25519"</code>. This is verified on local Bun 1.4.4. CI pins Bun <strong>1.3.13</strong>, so task 4.1's gate run
+          proves it there. If 1.3.13 lacks Ed25519, the reviewer raises the CI pin (publish.yml and docs.yml pin it too) in the
+          same PR and records it in AGENTS.md.
+        </p>
+
+        <h3>AD-10: Generic, injected replication laws (D9)</h3>
+        <p>
+          <code>testing/laws/replication.ts</code> exports <code>apply_idempotent</code>, <code>apply_commutative</code> and
+          <code>replay_rebuilds</code>. Each is generic over <code>{ specs, build, fresh, apply, observe, equals?, numRuns? }</code>
+          and imports nothing from <code>bundle/</code> or <code>node:*</code> (the main barrel re-exports <code>testing</code>).
+          Rebuild = a live destination that receives each item plus generated re-applies of earlier items observes equal to a fresh
+          destination replaying each item once in order. <code>endOnFailure: true</code>, with module-local default
+          <code>numRuns</code> of 25. Corpus's own property test instantiates them with real bundles whose specs include
+          observations (ids drawn from a disjoint per-bundle pool for commute, and a shared pool with identical rows to exercise
+          skip-if-identical), and <code>observe</code> includes observation rows.
+        </p>
+
+        <h3>AD-11: Workers-safety guard test</h3>
+        <p><code>tests/unit/entry-isolation.test.ts</code> walks static imports from source and checks three things: <code>index.ts</code> and <code>cloudflare.ts</code> reach no <code>bundle/</code> module, <code>cloudflare.ts</code> reaches no <code>node:</code> specifier, and <code>testing/laws/replication.ts</code> reaches neither. The main barrel already reaches <code>node:</code> through <code>testing/vending/walker.ts</code>, so only <code>/cloudflare</code> is checked for <code>node:</code>. <code>copy.ts</code>, <code>canonical-json.ts</code> and <code>observations/storage.ts</code> stay Workers-safe.</p>
+
+        <h3>AD-12: Apply is resumable, not atomic</h3>
+        <p>Corruption is caught in full before any write. A mid-apply I/O failure leaves only committed chunks, and #67 commits all blobs before the first metadata chunk. Observations commit after the store's metadata. A re-apply heals the rest. Known TOCTOU between verify and copy is mitigated because the spool owns <code>inbox/&lt;id&gt;</code>. Layered destination caveat from #67: batched commits reach only the bottom write layer, and <code>apply_bundle</code> forwards <code>batch: false</code> for callers who need cache fan-out.</p>
+
+        <h3>AD-13: Observations in <code>copy()</code> (D11)</h3>
+        <pre>CopyOpts.observations?: boolean   // default false — existing callers (and CLI clone --json) unchanged
+CopySummary.observations?: { copied: number; skipped: number }               // present iff requested
+CopyProgressEvent store_done.observations?: { copied: number; skipped: number }</pre>
+        <ul>
+          <li><strong>Preconditions:</strong> <code>observations: true</code> requires <code>source.observations</code>, <code>dest.observations</code> and <code>dest.apply_batch</code>. Otherwise <code>invalid_config</code> naming the missing piece, checked before any store is touched. The reason: only <code>BatchOp</code> <code>observation_put</code> preserves the row verbatim (id <em>and</em> <code>created_at</code>), and <code>observations.put</code> would re-stamp <code>created_at</code>. The remote backend (no <code>apply_batch</code>) is therefore unsupported as an observation destination. That gets documented.</li>
+          <li><strong>Selection, per copied store:</strong> <code>source.observations.query({ source_store: store_id, created_after: after, created_before: before, version_filter: tags ? listed_versions : undefined })</code>. These are created-at semantics, matching the snapshot watermark. The array <code>version_filter</code> runs in SQL. Observations whose source store isn't being copied aren't copied.</li>
+          <li><strong>Destination check, once per store:</strong> <code>dest.observations.query({ source_store })</code>, mapped into <code>Map&lt;id, canonical row&gt;</code>. For each source row (<code>observation_to_row</code>): if absent, put it. If present with identical <code>canonical_json</code>, skip (idempotent re-apply). If present but different, <code>validation_error</code> naming the id, aborting the store (an id conflict between producers must not be silently dropped).</li>
+          <li><strong>Commit:</strong> after the store's metadata chunks commit, chunks of <code>batch_size</code> <code>observation_put</code> ops go through <code>apply_batch</code>. <code>dry_run</code> counts without writing.</li>
+          <li><strong>Silent listing failure:</strong> if the destination query silently ends empty, the puts collide with existing ids inside <code>apply_batch</code>, which fails loudly (<code>transaction_aborted</code>). That produces no silent duplicates. A source-side silent failure has the same caveat as snapshots (<code>with_error_tracking</code>).</li>
+          <li><strong>Stores with observations but no snapshots</strong> (incremental annotation bundles): <code>apply_bundle</code> passes <code>stores = manifest stores ∪ observations.source_stores</code>. <code>copy()</code> over an explicit store with zero source versions simply runs the observation pass.</li>
+          <li><strong><code>observation_to_row</code></strong> is the inverse of <code>row_to_observation</code>, proven by <code>testing.law.round_trip</code> over generated rows. Domain note: <code>row_to_observation</code> drops an empty-string <code>source_path</code> / <code>entity_key</code>. The generator excludes those, and the docs note it.</li>
+        </ul>
+      </section>
+
+      <section id="phases">
+        <h2>Phases</h2>
+        <p>Executed by the build stage: background coders write diffs only — no commits, no builds/tests. Disjoint-file tasks share the checkout; overlapping work uses per-coder worktrees, integrated linearly by the reviewer. Sequential execution is for true ordering dependencies. The reviewer runs the full gate per unit, fixes failures, and commits. Verification, the adversary checklist, and proof are captured ONCE per phase, after all of the phase's tasks land, not per task. ONE PR at the end of phase 4 (feature + 0.11.0 release).</p>
+        <p><strong>Coder brief conventions (reviewer lessons from phase 1):</strong></p>
+        <ul>
+          <li>New tests go in NEW files. Never replace or rewrite an existing test file, only append cases to it when the brief says so.</li>
+          <li>Any new public value or type exported from the main barrel (<code>index.ts</code>) must also be added to the prelude lists in <code>scripts/check-docs-snippets.ts</code>, or <code>docs:check</code> fails. Subpath entries such as <code>/bundle</code> need a <code>specifier_map</code> row instead.</li>
+          <li>The reviewer owns mutation runs (<code>bun run mutate</code> needs staged files) and file deletions, because coders can't <code>rm</code>.</li>
+          <li>Format only owned files: <code>bunx oxfmt &lt;files&gt;</code>, never tree-wide <code>bun run fmt</code>. If you edit AGENTS.md, include it in that command.</li>
+          <li>No silent temporary tolerances: no <code>test.failing</code>, <code>test.skip</code>, lenient walkers or relaxed assertions unless the brief names them. Any you add must be listed in the coder's reply so the plan can track them.</li>
+          <li>Coders cannot run <code>docs:check</code> or coverage. Those run at the reviewer gate, so coders should test every branch they write.</li>
+        </ul>
+
+        <section class="phase" id="phase-1">
+          <header>
+            <h3>Phase 1: Core foundations: error variants, canonical serializers, observations in <code>copy()</code></h3>
+            <span class="badge done">done</span>
+          </header>
+          <p>Lands the breaking <code>CorpusError</code> change and the Workers-safe primitives that bundles build on. <strong>Unblocked:</strong> #67 merged on main as <code>a9cccca</code> (PR #68). Branch the feature from <code>main</code> at or after <code>a9cccca</code>.</p>
+          <dl class="meta">
+            <dt>Devpad task</dt>
+            <dd><code>task_eb94fdff-775a-48a3-9ad4-c38681f8286c</code> (done)</dd>
+            <dt>Mode</dt>
+            <dd>One shared worktree, disjoint file sets. Wave A: 1.1 and 1.3 in parallel. Wave B: 1.2 starts when 1.3 returns, because <code>copy.ts</code> imports <code>canonical-json.ts</code> (a true ordering dependency, and typecheck can't pass without it). 1.2 may overlap the tail of 1.1. The reviewer gates once after all three.</dd>
+          </dl>
+
+          <article class="task" id="task-1-1">
+            <header>
+              <h3>Task 1.1: <code>bundle_rejected</code> / <code>bundle_not_found</code> CorpusError variants</h3>
+              <span class="badge done">done</span>
+            </header>
+            <dl class="meta">
+              <dt>Files</dt>
+              <dd><code>types.ts</code>, <code>index.ts</code>, <code>cloudflare.ts</code> (type exports), <code>testing/register.ts</code>, <code>tests/unit/testing-failure.test.ts</code>, <code>tests/property/corpus-error-paths.test.ts</code>, <code>cli/output.ts</code>, <code>tests/unit/cli-output.test.ts</code>, <code>docs/src/content/docs/api/core/types.mdx</code> (plus any other page listing variants)</dd>
+              <dt>Dependencies</dt>
+              <dd>none</dd>
+            </dl>
+            <section data-kind="scope">
+              <h4>Scope</h4>
+              <p>Per AD-5. <code>BUNDLE_REJECT_REASONS</code> as a <code>const</code> tuple is the single source for the type, the failure generator, and tests. Export <code>BundleRejectReason</code> and <code>BUNDLE_REJECT_REASONS</code> from both barrels (no runtime cost beyond one array). Add <code>cli/output.ts</code> <code>format_error</code> arms. Generators produce structurally valid values (non-empty message, optional store/version).</p>
+            </section>
+            <section data-kind="acceptance">
+              <h4>Acceptance</h4>
+              <pre>bun test tests/unit/testing-failure.test.ts tests/property/corpus-error-paths.test.ts tests/unit/cli-output.test.ts
+bun run typecheck</pre>
+              <p>Expected: pass. Typecheck is clean, which proves every exhaustive switch and provoke table was extended. <code>testing.lookup_failure(CORPUS_ERROR_BRAND)</code> yields both new kinds. CLI renders both kinds in plain and <code>--json</code> modes.</p>
+            </section>
+          </article>
+
+          <article class="task" id="task-1-2">
+            <header>
+              <h3>Task 1.2: Observations + <code>after</code>/<code>before</code> in <code>copy()</code></h3>
+              <span class="badge done">done</span>
+            </header>
+            <dl class="meta">
+              <dt>Files</dt>
+              <dd><code>copy.ts</code>, <code>observations/storage.ts</code>, <code>tests/integration/copy.test.ts</code>, <code>tests/property/copy-laws.test.ts</code>, <code>tests/property/observation-utils.test.ts</code></dd>
+              <dt>Dependencies</dt>
+              <dd>#67 merged. <code>canonical_json</code> signature from 1.3.</dd>
+            </dl>
+            <section data-kind="scope">
+              <h4>Scope</h4>
+              <p>Per AD-13: <code>observation_to_row</code>, the <code>CopyOpts.after</code>/<code>before</code> pass-through to <code>metadata.list</code>, and <code>CopyOpts.observations</code> on both the batched and per-version snapshot paths. The observation pass is the same for both, always committed via <code>apply_batch</code> after the store's metadata. Add the optional summary and event fields. Keep the module Workers-safe (imports only types, result, concurrency, canonical-json, observations/storage).</p>
+            </section>
+            <section data-kind="acceptance">
+              <h4>Acceptance</h4>
+              <pre>bun test tests/integration/copy.test.ts tests/property/copy-laws.test.ts tests/property/observation-utils.test.ts
+bun test tests/integration/cli-clone.test.ts</pre>
+              <p>Expected: pass. Memory, file and layered destinations each receive verbatim rows (id + <code>created_at</code> preserved). A second copy reports <code>observations.skipped === n</code> and <code>copied === 0</code>. The conflicting-id case gives <code>validation_error</code>. Missing <code>apply_batch</code> or a missing observations client gives <code>invalid_config</code> before any write. The <code>tags</code>/<code>after</code> filters select the right observations. <code>copy-laws</code> idempotency includes observations. The <code>observation_to_row</code> round-trip law holds. <code>clone --json</code> output is byte-identical (no <code>observations</code> key).</p>
+            </section>
+          </article>
+
+          <article class="task" id="task-1-3">
+            <header>
+              <h3>Task 1.3: <code>canonical-json.ts</code> + move <code>serialize_meta</code> to <code>meta-json.ts</code></h3>
+              <span class="badge done">done</span>
+            </header>
+            <dl class="meta">
+              <dt>Files</dt>
+              <dd><code>canonical-json.ts</code>, <code>meta-json.ts</code>, <code>cli/meta.ts</code> (delete), <code>cli/commands/show.ts</code>, <code>cli/commands/versions.ts</code> (imports), <code>tsconfig.build.json</code>, <code>tests/unit/canonical-json.test.ts</code>, <code>AGENTS.md</code></dd>
+              <dt>Dependencies</dt>
+              <dd>none</dd>
+            </dl>
+            <section data-kind="scope">
+              <h4>Scope</h4>
+              <p><code>canonical_json(value: unknown): Result&lt;string, CorpusError&gt;</code> (rejections are <code>validation_error</code>). Move <code>serialize_meta</code> unchanged. AGENTS.md (sole phase-1 owner): (a) <strong>correction from #67</strong>: the file-meta-cache gotcha still says "plus a coarse min-of-3 scaling-ratio backstop", but the reviewer deleted that test. Remove the phrase. (b) Re-point the <code>cli/meta.ts</code> references (layout tree, the <code>serialize_meta</code> gotcha) to <code>meta-json.ts</code> and add <code>canonical-json.ts</code> to the layout. (c) <code>CorpusError</code> variant count 12 → 14 and "13th variant" → "15th variant" in the testing-substrate notes.</p>
+            </section>
+            <section data-kind="acceptance">
+              <h4>Acceptance</h4>
+              <pre>bun test tests/unit/canonical-json.test.ts tests/integration/cli-read.test.ts</pre>
+              <p>Expected: pass. Output is key-order-independent and idempotent (<code>law.idempotent</code> over parse → canonical). <code>NaN</code>, <code>undefined</code>, <code>Date</code>, and class instances are rejected. CLI tests are unchanged.</p>
+            </section>
+          </article>
+
+          <section data-kind="verification">
+            <h4>Phase verification</h4>
+            <pre>bun run gate
+bun run mutate tests/mutations/guards.ts</pre>
+            <p>Expected: gate exits 0 and the guards report 0 regressions (copy.ts is a guarded area). Run once by the REVIEWER, after all coders' diffs land and before committing the unit.</p>
+          </section>
+
+          <section data-kind="adversary">
+            <h4>Adversary checklist (whole phase)</h4>
+            <div class="adversary">
+              <ul>
+                <li>No <code>any</code>. No new <code>as</code> outside existing sanctioned boundaries. No inline lint disables.</li>
+                <li>The observation pass never runs before the store's metadata commit. It never uses <code>observations.put</code>, which would re-stamp <code>created_at</code>.</li>
+                <li>An identical existing observation is skipped, and a <em>different</em> one with the same id is an error. Neither is ever overwritten.</li>
+                <li>Default <code>copy()</code> behaviour, <code>CopySummary</code> shape, and <code>store_done</code> events are unchanged when <code>observations</code> is unset (CLI <code>--json</code> stability contract).</li>
+                <li>The new <code>CorpusError</code> kinds are not emitted by any core path in this phase (provoke stubs are honest).</li>
+              </ul>
+            </div>
+          </section>
+
+          <section data-kind="proof">
+            <h4>Proof</h4>
+            <div class="proof">Branch <code>feat/bundles</code> (worktree <code>~/.local/share/opencode/worktree/483b60/bundles</code>), on top of <code>a9cccca</code>: <code>8fd6a52</code> feat!: add bundle_rejected and bundle_not_found error kinds · <code>bb6bd27</code> refactor: move serialize_meta to meta-json and add canonical_json · <code>d86b505</code> feat: copy observations and filter copy() by time · <code>59d0a8a</code> test: add mutation manifest for copy observations and canonical_json (<code>tests/mutations/bundles-phase1.ts</code>). Reviewer gate green. Final names: <code>CopyOpts.{after, before, observations}</code>; <code>CopySummary.observations?</code> and <code>store_done.observations?</code> of type <code>{ copied, skipped }</code> (absent unless requested); <code>observation_to_row(obs: Observation): ObservationRow</code> in <code>observations/storage.ts</code> (not barrel-exported); <code>canonical_json(value: unknown): Result&lt;string, CorpusError&gt;</code> in <code>canonical-json.ts</code>; <code>BUNDLE_REJECT_REASONS</code>/<code>BundleRejectReason</code> exported from both barrels (and listed in the <code>check-docs-snippets.ts</code> prelude).</div>
+          </section>
+        </section>
+
+        <section class="phase" id="phase-2">
+          <header>
+            <h3>Phase 2: Bundle format: build, verify, apply, entry point</h3>
+            <span class="badge done">done</span>
+          </header>
+          <p>Establishes the v1 format and the build → open → apply path end to end, including observations, behind <code>@f0rbit/corpus/bundle</code>.</p>
+          <dl class="meta">
+            <dt>Devpad task</dt>
+            <dd><code>task_ef94afe9-3c1a-4b51-a4ed-2f5ca4d7d002</code> (done)</dd>
+            <dt>Mode</dt>
+            <dd>2.1 first (types, schema, digests), then 2.2 (open/apply tests build fixtures with <code>build_bundle</code>), then 2.3, 2.4 and 2.5 as parallel background coders on disjoint files.</dd>
+          </dl>
+
+          <article class="task" id="task-2-1">
+            <header>
+              <h3>Task 2.1: Bundle types, manifest schema, digests</h3>
+              <span class="badge done">done</span>
+            </header>
+            <dl class="meta">
+              <dt>Files</dt>
+              <dd><code>bundle/types.ts</code>, <code>bundle/manifest.ts</code>, <code>tests/unit/bundle-manifest.test.ts</code></dd>
+              <dt>Dependencies</dt>
+              <dd>Phase 1</dd>
+            </dl>
+            <section data-kind="scope">
+              <h4>Scope</h4>
+              <p>AD-1 schema (<code>zod/v4</code>, <code>z.infer</code> type). <code>VerifiedBundle&lt;M&gt;</code> brand via a module-private <code>unique symbol</code>, plus <code>BuiltBundle&lt;M&gt;</code>, <code>BundleRef</code> and <code>ApplySummary</code>. <code>compute_store_digest(backend, store_id)</code> and <code>compute_observations_section(backend)</code> each use one listing through <code>collect_listing</code> so failures surface. Also <code>compute_manifest_content(backend)</code> and <code>signing_payload(manifest)</code>.</p>
+            </section>
+            <section data-kind="acceptance">
+              <h4>Acceptance</h4>
+              <pre>bun test tests/unit/bundle-manifest.test.ts</pre>
+              <p>Expected: pass. Store digests change on any single meta-field edit, and the observation digest changes on any row-field edit (including <code>content</code>, <code>created_at</code>, <code>derived_from</code>). Both are listing-order invariant. The schema rejects unknown keys, a bad <code>bundle_id</code> (<code>/</code>, <code>..</code>), a missing <code>observations</code> section, and <code>format_version: 2</code>.</p>
+            </section>
+          </article>
+
+          <article class="task" id="task-2-2">
+            <header>
+              <h3>Task 2.2: <code>build_bundle</code></h3>
+              <span class="badge done">done</span>
+            </header>
+            <dl class="meta">
+              <dt>Files</dt>
+              <dd><code>bundle/build.ts</code>, <code>tests/integration/bundle-build.test.ts</code></dd>
+              <dt>Dependencies</dt>
+              <dd>2.1</dd>
+            </dl>
+            <section data-kind="scope">
+              <h4>Scope</h4>
+              <p>Per AD-6. All fs goes through <code>try_catch_async</code>. One default clock/id factory.</p>
+            </section>
+            <section data-kind="acceptance">
+              <h4>Acceptance</h4>
+              <pre>bun test tests/integration/bundle-build.test.ts</pre>
+              <p>Expected: pass. Payload mode (puts + observes in one transaction) produces exactly one <code>apply_batch</code>, asserted with a counting wrapper backend, not a spy. Export mode uses <code>copy(..., { after, observations: true })</code>. A failing <code>fill</code> leaves neither <code>root</code> nor <code>root.building</code>. An existing root gives <code>invalid_config</code>. Non-JSON-safe meta is rejected before any write. A fixed clock and id give byte-identical manifests across runs.</p>
+            </section>
+          </article>
+
+          <article class="task" id="task-2-3">
+            <header>
+              <h3>Task 2.3: <code>open_bundle</code> with full verification</h3>
+              <span class="badge done">done</span>
+            </header>
+            <dl class="meta">
+              <dt>Files</dt>
+              <dd><code>bundle/open.ts</code>, <code>tests/integration/bundle-open.test.ts</code></dd>
+              <dt>Dependencies</dt>
+              <dd>2.1, 2.2</dd>
+            </dl>
+            <section data-kind="scope">
+              <h4>Scope</h4>
+              <p>AD-3 steps 1, 3, 4, 5 and 6. Leave the <code>verifier?</code> slot typed (step 2 lands in phase 4). Blob checks run under bounded concurrency (default 4) and short-circuit on the first rejection.</p>
+            </section>
+            <section data-kind="acceptance">
+              <h4>Acceptance</h4>
+              <pre>bun test tests/integration/bundle-open.test.ts</pre>
+              <p>Expected: pass. A table-driven corruption matrix asserts the exact <code>reason</code> (and store/version where applicable) for every <code>BUNDLE_REJECT_REASONS</code> member except the two signature reasons. Each case starts from a valid bundle, including observation cases: bad id, source store outside <code>source_stores</code>, unlisted type with an allowlist, content failing the type schema, edited row, and a corrupt <code>_observations.json</code> with count &gt; 0. Store and observation-source allowlists are tested. A clean bundle verifies.</p>
+            </section>
+          </article>
+
+          <article class="task" id="task-2-4">
+            <header>
+              <h3>Task 2.4: <code>apply_bundle</code></h3>
+              <span class="badge done">done</span>
+            </header>
+            <dl class="meta">
+              <dt>Files</dt>
+              <dd><code>bundle/apply.ts</code>, <code>tests/integration/bundle-apply.test.ts</code></dd>
+              <dt>Dependencies</dt>
+              <dd>2.1, 2.2. Tests use <code>open_bundle</code>, so the reviewer integrates 2.3 before gating.</dd>
+            </dl>
+            <section data-kind="scope">
+              <h4>Scope</h4>
+              <p><code>apply_bundle(bundle: VerifiedBundle&lt;unknown&gt;, dest, { stores?, concurrency?, batch?, batch_size?, on_progress? })</code>: <code>copy()</code> over manifest stores ∪ <code>observations.source_stores</code> (or the requested subset, which must be in that set, else <code>invalid_config</code>). <code>observations: true</code> is passed iff <code>manifest.observations.count &gt; 0</code>, so snapshot-only bundles still apply to a destination without <code>apply_batch</code> (remote). <code>store_done</code> events fold into <code>ApplySummary { bundle_id, stores: Record&lt;id, { versions_copied, versions_skipped, observations_copied, observations_skipped }&gt;, data_objects_copied, bytes_copied }</code>.</p>
+            </section>
+            <section data-kind="acceptance">
+              <h4>Acceptance</h4>
+              <pre>bun test tests/integration/bundle-apply.test.ts
+bun run typecheck</pre>
+              <p>Expected: pass. A second apply copies 0 versions and 0 observations. Memory, file and layered destinations give identical snapshot + observation listings. An annotation-only bundle (observations, no snapshots) applies. A bundle with observations against a destination lacking <code>apply_batch</code> gives <code>invalid_config</code> with nothing written. The <code>@ts-expect-error</code> test shows a structurally faked <code>VerifiedBundle</code> is not accepted.</p>
+            </section>
+          </article>
+
+          <article class="task" id="task-2-5">
+            <header>
+              <h3>Task 2.5: Entry point wiring + isolation guard</h3>
+              <span class="badge done">done</span>
+            </header>
+            <dl class="meta">
+              <dt>Files</dt>
+              <dd><code>bundle.ts</code>, <code>package.json</code> (exports only), <code>tsconfig.build.json</code>, <code>scripts/check-docs-snippets.ts</code>, <code>tests/unit/entry-isolation.test.ts</code></dd>
+              <dt>Dependencies</dt>
+              <dd>2.1</dd>
+            </dl>
+            <section data-kind="scope">
+              <h4>Scope</h4>
+              <p>Root shim with a "Bun/Node only" header, <code>"./bundle"</code> export, build includes, docs specifier map, and AD-11 clauses for <code>index.ts</code> and <code>cloudflare.ts</code>. The laws clause comes in phase 4.</p>
+            </section>
+            <section data-kind="acceptance">
+              <h4>Acceptance</h4>
+              <pre>bun test tests/unit/entry-isolation.test.ts
+bun run build &amp;&amp; ls dist/bundle.js dist/bundle.d.ts &amp;&amp; ! grep -rln "bundle/" dist/index.js dist/cloudflare.js</pre>
+              <p>Expected: the test passes, and it fails if a <code>bundle/</code> import is temporarily added to <code>cloudflare.ts</code> (the reviewer checks this once by hand). Built entry files exist, and the barrels don't import <code>bundle/</code>.</p>
+            </section>
+          </article>
+
+          <section data-kind="verification">
+            <h4>Phase verification</h4>
+            <pre>bun run gate</pre>
+            <p>Expected: gate exits 0, including the per-file 80% coverage floor for every <code>bundle/*.ts</code>. Run once by the REVIEWER, after all coders' diffs land and before committing the unit.</p>
+          </section>
+
+          <section data-kind="adversary">
+            <h4>Adversary checklist (whole phase)</h4>
+            <div class="adversary">
+              <ul>
+                <li>No <code>any</code>. Only one <code>as</code> beyond existing boundaries: the brand mint in <code>open.ts</code>.</li>
+                <li>fs failures surface as <code>storage_error</code>, never <code>bundle_rejected</code>. A transient disk error must not ack-reject a bundle.</li>
+                <li>A foreign <code>store_id</code> in <code>_meta.json</code>, a custom <code>data_key</code>, or an observation with an invalid id or an undeclared source store can never reach <code>copy()</code>.</li>
+                <li>Every manifest-derived string used in a path is regex-validated before <code>join()</code>.</li>
+                <li>An empty bundle (no stores, no observations) builds, verifies and applies as a no-op.</li>
+                <li>No <code>Store.get</code> or per-version <code>metadata.get</code> in loops: one <code>list</code> per store, then <code>get_handle_by_meta</code>.</li>
+                <li><code>Date.now()</code>/<code>new Date()</code>/<code>Math.random()</code> appear only in the single default clock/id factory.</li>
+              </ul>
+            </div>
+          </section>
+
+          <section data-kind="proof">
+            <h4>Proof</h4>
+            <div class="proof">Branch <code>feat/bundles</code>: <code>05db473</code> manifest format and digests · <code>e6a0be0</code> build through a staging directory · <code>799c1e3</code> verify bundles on open · <code>3b05d73</code> apply via copy() + <code>@f0rbit/corpus/bundle</code> entry · <code>bf816f6</code> AGENTS.md entry point and bundle gotchas · <code>b81f9db</code> mutation manifest for build/open/apply. Reviewer gate green. Coverage: apply 90.6%, build 97.2%, manifest 100%, open 95.0%. Lint: 52 warnings (graduated, no errors). The entry-isolation walker is strict and strips block comments. Residual risk, documented in AGENTS.md: the file backend follows symlinks inside a bundle, and reads are digest/hash-checked, so the remaining risk is a swap between <code>open_bundle</code> and <code>apply_bundle</code>. The bundle directory must not be writable by untrusted parties in that window. Final names: <code>bundle/manifest.ts</code> exports <code>bundle_id_schema</code>, <code>store_id_key_schema</code>, <code>digest_schema</code>, <code>bundle_manifest_schema</code>, <code>parse_manifest</code>, <code>bundle_rejected</code>, <code>compute_store_section</code>, <code>compute_observations_section</code>, <code>compute_manifest_content</code>, <code>check_snapshot_invariants</code>, <code>check_observation_ids</code>, <code>signing_payload</code>, <code>system_clock</code>, <code>generate_bundle_id</code>. <code>BundleStoreSpec</code> (structural) replaced <code>StoreDefinition[]</code> in <code>OpenBundleOpts.stores</code>. Test fixture: <code>tests/support/bundle-fixture.ts</code>.</div>
+          </section>
+        </section>
+
+        <section class="phase" id="phase-3">
+          <header>
+            <h3>Phase 3: Transport port, memory + local spool, <code>drain()</code></h3>
+            <span class="badge done">done</span>
+          </header>
+          <p>The handoff queue (AD-7) and the importer loop (AD-8), with one contract suite proving the memory and spool transports behave identically.</p>
+          <dl class="meta">
+            <dt>Devpad task</dt>
+            <dd><code>task_cfa8ee32-6d46-42d5-9812-73fe762b65af</code> (done)</dd>
+            <dt>Mode</dt>
+            <dd>Wave A: 3.1 (port types, <code>read_manifest</code> extraction, memory transport, contract suite in <code>tests/support/transport-contract.ts</code>). Wave B: 3.2 (spool + AGENTS.md) and 3.3 (drain + the <code>bundle.ts</code> spool/drain export lines) in parallel. Each runs the contract suite from its own new test file, so no test file is shared. Final names: <code>create_memory_transport</code>, <code>create_local_spool_transport</code>, <code>recover_spool</code>, <code>prune_spool</code> (AD-7's <code>prune</code>), <code>drain</code>, <code>to_bundle_ref</code>.</dd>
+          </dl>
+
+          <article class="task" id="task-3-1">
+            <header>
+              <h3>Task 3.1: Transport port, memory transport, contract suite</h3>
+              <span class="badge done">done</span>
+            </header>
+            <dl class="meta">
+              <dt>Files</dt>
+              <dd><code>bundle/transport.ts</code>, <code>bundle/memory-transport.ts</code>, <code>bundle.ts</code>, <code>tests/integration/bundle-transport.test.ts</code></dd>
+              <dt>Dependencies</dt>
+              <dd>Phase 2</dd>
+            </dl>
+            <section data-kind="scope">
+              <h4>Scope</h4>
+              <p><code>create_memory_transport()</code> returns the port plus inspectable <code>acked: ReadonlyMap&lt;BundleRef, BundleOutcome&gt;</code>. <code>run_transport_contract_tests(name, factory, cleanup)</code> covers: send makes a bundle pending, re-send is idempotent, ordering, ack done/rejected, idempotent ack, unknown ref gives <code>bundle_not_found</code>, a malformed manifest on send gives <code>bundle_rejected</code>/<code>manifest_invalid</code>, and a traversal <code>bundle_id</code> is rejected.</p>
+            </section>
+            <section data-kind="acceptance">
+              <h4>Acceptance</h4>
+              <pre>bun test tests/integration/bundle-transport.test.ts</pre>
+              <p>Expected: the contract suite passes for the memory transport.</p>
+            </section>
+          </article>
+
+          <article class="task" id="task-3-2">
+            <header>
+              <h3>Task 3.2: Local spool, <code>recover_spool</code>, <code>prune_spool</code></h3>
+              <span class="badge done">done</span>
+            </header>
+            <dl class="meta">
+              <dt>Files</dt>
+              <dd><code>bundle/spool.ts</code>, <code>tests/integration/bundle-spool.test.ts</code>, <code>tests/integration/bundle-transport.test.ts</code> (spool run)</dd>
+              <dt>Dependencies</dt>
+              <dd>3.1</dd>
+            </dl>
+            <section data-kind="scope">
+              <h4>Scope</h4>
+              <p>Per AD-7, using <code>node:fs/promises</code> (<code>cp</code>, <code>rename</code>, <code>rm</code>) wrapped in <code>try_catch_async</code>. Injected clock.</p>
+            </section>
+            <section data-kind="acceptance">
+              <h4>Acceptance</h4>
+              <pre>bun test tests/integration/bundle-spool.test.ts tests/integration/bundle-transport.test.ts</pre>
+              <p>Expected: the contract suite passes for the spool. Hand-built crash states: a leftover <code>tmp/x.nonce</code> is never listed and is removed by <code>recover_spool</code>. An inbox bundle with <code>.ack.json</code> but no rename stays pending and still verifies. The rejected bundle's <code>.ack.json</code> holds the reason. <code>prune</code> with a fixed clock removes exactly the expired <code>done/</code> entries.</p>
+            </section>
+          </article>
+
+          <article class="task" id="task-3-3">
+            <header>
+              <h3>Task 3.3: <code>drain()</code></h3>
+              <span class="badge done">done</span>
+            </header>
+            <dl class="meta">
+              <dt>Files</dt>
+              <dd><code>bundle/drain.ts</code>, <code>bundle.ts</code>, <code>tests/integration/bundle-drain.test.ts</code></dd>
+              <dt>Dependencies</dt>
+              <dd>3.1. Tests use the memory transport.</dd>
+            </dl>
+            <section data-kind="scope">
+              <h4>Scope</h4>
+              <p>Per AD-8. Returns <code>DrainSummary { applied: { ref, summary }[], rejected: { ref, reason }[] }</code>.</p>
+            </section>
+            <section data-kind="acceptance">
+              <h4>Acceptance</h4>
+              <pre>bun test tests/integration/bundle-drain.test.ts</pre>
+              <p>Expected: pass. A corrupt bundle is acked rejected and the next one applies. A destination wrapper that fails its Nth <code>data.put</code> or <code>apply_batch</code> stops the drain with no ack, and a re-drain gives the same final state (snapshots + observations) as a clean run. An <code>on_applied</code> error leaves the bundle pending. Processing follows <code>list_pending</code> order.</p>
+            </section>
+          </article>
+
+          <section data-kind="verification">
+            <h4>Phase verification</h4>
+            <pre>bun run gate</pre>
+            <p>Expected: gate exits 0. Run once by the REVIEWER, after all coders' diffs land and before committing the unit.</p>
+          </section>
+
+          <section data-kind="adversary">
+            <h4>Adversary checklist (whole phase)</h4>
+            <div class="adversary">
+              <ul>
+                <li>No <code>any</code>. <code>list_pending</code> never maps a <code>readdir</code> failure to "nothing pending".</li>
+                <li>Every spool state transition is a single <code>rename</code>.</li>
+                <li><code>drain()</code> never acks <code>done</code> before both apply and <code>on_applied</code> succeed, and never acks <code>rejected</code> for anything but <code>bundle_rejected</code>.</li>
+                <li>The memory and spool transports pass the identical contract suite, with no per-implementation branching.</li>
+              </ul>
+            </div>
+          </section>
+
+          <section data-kind="proof">
+            <h4>Proof</h4>
+            <div class="proof">Branch <code>feat/bundles</code>: <code>4325386</code> shared <code>read_manifest</code> + unreadable-blob tests + <code>tests/mutations/bundles-phase3.ts</code> · <code>e7de241</code> transport port + memory transport · <code>36b44e9</code> local spool · <code>b646e26</code> drain. Reviewer gate green. Barrel decisions: <code>outcome_schema</code> dropped from <code>/bundle</code>; <code>type PendingRef</code> added; <code>rejection_of</code> stays internal; <code>read_manifest</code>, <code>to_bundle_ref</code>, <code>compare_pending</code> and <code>ack_record_schema</code> exported. Reviewer findings: (1) the brief's premise that <code>check_blob</code> throws was wrong. <code>bytes()</code> is Result-typed, so EACCES becomes <code>storage_error</code> and drain retries. (2) Core issue: the file backend's <code>read_store_meta</code> turns any <code>_meta.json</code> read or parse failure into an EMPTY store. In bundles this surfaces as <code>count_mismatch</code>, so a transient EACCES on <code>_meta.json</code> would ack-reject instead of retry. (3) A spool ack onto an existing <code>done/&lt;ref&gt;</code> gives <code>storage_error</code>, which only happens if the single-consumer rule is violated. Issue (2) and the <code>observations.query</code> throw on non-JSON content are pending a user decision and are excluded from phase 4. Lesson: a brief that asserts a bug must include a repro.</div>
+          </section>
+        </section>
+
+        <section class="phase" id="phase-4">
+          <header>
+            <h3>Phase 4: Signing, replication laws, docs, 0.11.0 release</h3>
+            <span class="badge done">done</span>
+          </header>
+          <p>Completes the feature and ships it: Ed25519 signing (AD-9), generic laws (AD-10), mutation manifest, docs, AGENTS.md, version bump, and the single PR with release notes, followed by the GitHub release that triggers <code>publish.yml</code>.</p>
+          <dl class="meta">
+            <dt>Devpad task</dt>
+            <dd><code>task_84d061b9-2d20-4892-95d7-12fd62bd5d9c</code></dd>
+            <dt>Mode</dt>
+            <dd>Wave A: 4.1 (signing, <code>bundle/</code>) ∥ 4.2 (laws, <code>testing/</code> + tests). Wave B: 4.3 (docs + AGENTS.md) ∥ 4.4 (version bump + release notes draft at worktree <code>.plans/bundles-release-notes.md</code>), on disjoint files and both needing the final surface from wave A. The reviewer owns the phase-4 mutation manifest, <code>docs:build</code> (regenerates <code>llms*.txt</code>, including the version header), coverage, and then ONE PR + ship + GitHub release. Ed25519 was verified on the official Bun 1.3.13 binary (darwin-arm64: sign, verify, raw/pkcs8 import). CI on ubuntu x64 confirms Linux. The two core issues found in phase 3 (<code>_meta.json</code>→empty-store, <code>observations.query</code> throwing) were later approved by the user and shipped in this phase as extra tasks 4.5 (file-backend corruption contract: missing file = empty, anything else = error) and 4.6 (<code>open_bundle</code> corruption classification: content corruption → <code>bundle_rejected</code>, errno failures → retried <code>storage_error</code>). Reviewer follow-up: unparsable <code>created_at</code>/<code>invoked_at</code>/<code>observed_at</code> values are now rejected at read and classified rather than slipping through.</dd>
+          </dl>
+
+          <article class="task" id="task-4-1">
+            <header>
+              <h3>Task 4.1: Signing hooks + Ed25519 built-ins</h3>
+              <span class="badge done">done</span>
+            </header>
+            <dl class="meta">
+              <dt>Files</dt>
+              <dd><code>bundle/sign.ts</code>, <code>bundle/build.ts</code>, <code>bundle/open.ts</code>, <code>bundle.ts</code>, <code>tests/integration/bundle-sign.test.ts</code></dd>
+              <dt>Dependencies</dt>
+              <dd>Phase 3</dd>
+            </dl>
+            <section data-kind="scope">
+              <h4>Scope</h4>
+              <p>Per AD-9. <code>build_bundle</code> signs <code>signing_payload</code> before writing the manifest. <code>open_bundle</code> runs AD-3 step 2. WebCrypto rejections on malformed input map to <code>signature_invalid</code>.</p>
+            </section>
+            <section data-kind="acceptance">
+              <h4>Acceptance</h4>
+              <pre>bun test tests/integration/bundle-sign.test.ts</pre>
+              <p>Expected: pass. A signed bundle verifies. Unsigned with a verifier gives <code>signature_missing</code>. Each of these gives <code>signature_invalid</code>: an edited <code>meta</code>, an edited store digest, an edited observation digest, a swapped key, a wrong <code>key_id</code>, or a truncated signature. A signed bundle opened without a verifier still verifies.</p>
+            </section>
+          </article>
+
+          <article class="task" id="task-4-2">
+            <header>
+              <h3>Task 4.2: <code>law.apply_idempotent</code> / <code>apply_commutative</code> / <code>replay_rebuilds</code></h3>
+              <span class="badge done">done</span>
+            </header>
+            <dl class="meta">
+              <dt>Files</dt>
+              <dd><code>testing/laws/replication.ts</code>, <code>testing/laws/index.ts</code>, <code>tests/unit/testing-laws-replication.test.ts</code>, <code>tests/property/bundle-laws.test.ts</code>, <code>tests/unit/entry-isolation.test.ts</code> (laws clause), <code>tests/mutations/bundle.ts</code></dd>
+              <dt>Dependencies</dt>
+              <dd>Phase 3</dd>
+            </dl>
+            <section data-kind="scope">
+              <h4>Scope</h4>
+              <p>Per AD-10. Fails-when-violated unit tests use in-memory fakes: a counter-appending apply, last-writer-wins on overlap, and a drop-on-reapply apply. They assert on <code>(e as Error).cause</code>. The property test runs all three laws on real bundles with snapshots + observations, plus an internal "corrupt never writes" property (flip a byte at a generated offset in a generated file, including <code>_observations.json</code>; <code>open_bundle</code> gives <code>bundle_rejected</code>; destination listings are unchanged). Payload arbitraries are plain <code>fc.*</code>. The mutation manifest covers: digest over <code>content_hash</code> only, observation digest omitting <code>content</code>, skipped blob re-hash, skipped <code>store_id</code> check, skipped observation id validation, observation skip-if-present without the equality check, observations committed before metadata, <code>drain</code> acking before <code>on_applied</code>, and a signature check skipped when present.</p>
+            </section>
+            <section data-kind="acceptance">
+              <h4>Acceptance</h4>
+              <pre>bun test tests/unit/testing-laws-replication.test.ts tests/property/bundle-laws.test.ts tests/unit/entry-isolation.test.ts
+bun run mutate tests/mutations/bundle.ts</pre>
+              <p>Expected: tests pass and every mutant reports <code>new:KILLED</code>. The old side is absent for new files, which is a documented limitation.</p>
+            </section>
+          </article>
+
+          <article class="task" id="task-4-3">
+            <header>
+              <h3>Task 4.3: Docs + AGENTS.md</h3>
+              <span class="badge done">done</span>
+            </header>
+            <dl class="meta">
+              <dt>Files</dt>
+              <dd><code>docs/src/content/docs/guides/bundles.mdx</code>, <code>testing/laws.mdx</code>, the page(s) documenting <code>copy()</code>/<code>CopyOpts</code> and observations (grep), <code>api/core/types.mdx</code>, <code>docs/astro.config.mjs</code>, <code>README.md</code>, <code>AGENTS.md</code></dd>
+              <dt>Dependencies</dt>
+              <dd>4.1, 4.2</dd>
+            </dl>
+            <section data-kind="scope">
+              <h4>Scope</h4>
+              <p>The guide covers the threat model, format, producer recipes (payload transaction with caller-supplied observation ids, and incremental export with an inclusive watermark), importer with <code>drain</code> + projection, signing key generation/import, spool layout and recovery, and v1 limits (default data keys only, an observation destination needs <code>apply_batch</code>). Copy docs cover <code>observations</code>/<code>after</code>/<code>before</code>. Error docs cover both new variants and the reason list. Apply the AGENTS.md updates listed below.</p>
+            </section>
+            <section data-kind="acceptance">
+              <h4>Acceptance</h4>
+              <pre>bun run docs:check
+bun run docs:build</pre>
+              <p>Expected: both exit 0. <code>llms.txt</code> includes the bundles guide. Links use <code>https://f0rbit.github.io/corpus</code> and the scoped package name.</p>
+            </section>
+          </article>
+
+          <article class="task" id="task-4-4">
+            <header>
+              <h3>Task 4.4: 0.11.0 version bump + release notes</h3>
+              <span class="badge done">done</span>
+            </header>
+            <dl class="meta">
+              <dt>Files</dt>
+              <dd><code>package.json</code> (version), <code>.plans/bundles-release-notes.md</code> (PR body draft)</dd>
+              <dt>Dependencies</dt>
+              <dd>4.3</dd>
+            </dl>
+            <section data-kind="scope">
+              <h4>Scope</h4>
+              <p>Bump to <code>0.11.0</code>. Draft the PR body in the 0.10.0 (#62) style: <strong>Added</strong> (bundles entry, copy observations/after/before, laws, signing, plus #67's <code>Store.get_by_meta</code>/<code>get_handle_by_meta</code> and batched copy if not already released). <strong>Breaking</strong> callout: <code>CorpusError</code> gains <code>bundle_rejected</code> + <code>bundle_not_found</code>, so exhaustive switches, <code>error_path_exhaustive</code> provoke tables typed over <code>CorpusError</code>, and downstream <code>register()</code> failure tables must add arms. <code>Store&lt;T&gt;</code> gains required members (#67), which affects hand-written <code>Store</code> implementations. <strong>Behaviour changes</strong>: #67's batched copy event-ordering and layered-cache notes.</p>
+            </section>
+            <section data-kind="acceptance">
+              <h4>Acceptance</h4>
+              <pre>grep '"version": "0.11.0"' package.json</pre>
+              <p>Expected: match. The notes list every new public export (the reviewer cross-checks against <code>git diff main -- index.ts cloudflare.ts bundle.ts testing/laws/index.ts types.ts</code>).</p>
+            </section>
+          </article>
+
+          <section data-kind="verification">
+            <h4>Phase verification</h4>
+            <pre>bun run gate
+bun run test:zod3</pre>
+            <p>Expected: both exit 0. Run once by the REVIEWER, after all coders' diffs land and before committing the unit. Then the reviewer opens ONE squash PR (title for example "feat: portable verified snapshot bundles", with the release-notes body), runs <code>ship &lt;pr#&gt;</code> (CI on Bun 1.3.13 proves Ed25519 there, see AD-9), creates GitHub release <code>v0.11.0</code> with the same notes after merge (triggers <code>publish.yml</code>), and waits with <code>~/.config/opencode/tools/ship &lt;pr#&gt; --release v0.11.0</code> semantics (one blocking call). Finally it confirms <code>npm view @f0rbit/corpus version</code> reports <code>0.11.0</code>.</p>
+          </section>
+
+          <section data-kind="adversary">
+            <h4>Adversary checklist (whole phase)</h4>
+            <div class="adversary">
+              <ul>
+                <li>No <code>any</code>. Verification errors never echo key material or the raw signature.</li>
+                <li>The signing payload excludes only <code>signature</code>. Every other manifest byte, including the <code>observations</code> section, invalidates it.</li>
+                <li><code>testing/laws/replication.ts</code> imports nothing from <code>bundle/</code>, <code>backend/file.ts</code> or <code>node:*</code>. Each law has a fails-when-violated test and runs with <code>endOnFailure: true</code>.</li>
+                <li>Docs never claim the main barrel or <code>/cloudflare</code> exports bundle APIs. Install snippets use the scoped name.</li>
+                <li>The release notes' Breaking section names both variants and the migration step. The GitHub release is created only after the merge is green.</li>
+              </ul>
+            </div>
+          </section>
+
+          <section data-kind="proof">
+            <h4>Proof</h4>
+            <div class="empty-proof">To be filled by the reviewer at unit close: commit SHA(s), gate output excerpt, PR number, ship result, release URL, npm version.</div>
+          </section>
+        </section>
+      </section>
+
+      <section id="breaking">
+        <h2>Breaking changes</h2>
+        <ul>
+          <li><strong>BREAKING:</strong> <code>CorpusError</code> gains <code>{ kind: "bundle_rejected"; reason; message; store_id?; version? }</code> and <code>{ kind: "bundle_not_found"; ref }</code>. Consumer exhaustive switches over <code>CorpusError["kind"]</code> and <code>error_path_exhaustive</code> provoke tables typed over <code>CorpusError</code> stop compiling until they add arms. This is called out in the 0.11.0 release notes.</li>
+          <li>Inherited from #67, shipped in the same 0.11.0: <code>Store&lt;T&gt;</code> gains required <code>get_by_meta</code> / <code>get_handle_by_meta</code>.</li>
+          <li>Not breaking: <code>CopyOpts.observations/after/before</code> (optional), <code>CopySummary.observations</code> / <code>store_done.observations</code> (present only when requested, so CLI <code>clone --json</code> is unchanged), and the internal <code>cli/meta.ts</code> → <code>meta-json.ts</code> move.</li>
+          <li>The bundle manifest becomes a wire-format compatibility surface from 0.11.0. Future changes need a <code>format_version</code> bump and a v1 reader.</li>
+        </ul>
+      </section>
+
+      <section id="out-of-scope">
+        <h2>Out of scope</h2>
+        <ul>
+          <li><strong>Pending user decision:</strong> (a) the file backend's <code>read_store_meta</code> maps any <code>_meta.json</code> read or parse failure to an empty store, so a transient EACCES in a bundle is ack-rejected as <code>count_mismatch</code> instead of retried; (b) <code>observations.query()</code> throws when a stored row's <code>content</code> isn't JSON. Both are core file-backend and observations issues, not bundle code.</li>
+          <li>Single-file archive encoding (tar/zstd), the v2 path through <code>format_version</code>.</li>
+          <li>Merkle-tree manifests and partial verification.</li>
+          <li>Diode transport (pydiode/lidi/UDPcast).</li>
+          <li>minisign-compatible keys and signatures. Key rotation or trust stores beyond <code>Record&lt;key_id, CryptoKey&gt;</code>.</li>
+          <li>Custom <code>data_key_fn</code> layouts in bundles (D2).</li>
+          <li>Observation copy to destinations without <code>apply_batch</code> (remote). That would need a verbatim-row put on <code>ObservationsClient</code>.</li>
+          <li><code>corpus clone --observations</code> CLI flag.</li>
+          <li>Cross-process spool locking or multiple consumers per spool.</li>
+          <li>Verify-while-copy (closing the AD-12 TOCTOU window).</li>
+          <li>Producing bundles inside Workers or to R2.</li>
+          <li>hackertui's migration off <code>@hackertui/bundle</code>.</li>
+          <li>#67 itself (in review separately). This plan builds on it.</li>
+        </ul>
+      </section>
+
+      <section id="agents-md-updates">
+        <h2>AGENTS.md updates</h2>
+        <p>Patterns or gotchas worth capturing in the project's <code>AGENTS.md</code>. The coder writes these straight into the project file at phase close — this section is the audit trail.</p>
+        <ul>
+          <li>Layout: <code>bundle.ts</code> + <code>bundle/*</code>, <code>canonical-json.ts</code>, <code>meta-json.ts</code> (from <code>cli/meta.ts</code>), <code>testing/laws/replication.ts</code>. Entry-points table row for <code>@f0rbit/corpus/bundle</code> ("Bun/Node only; never reachable from the main barrel or <code>/cloudflare</code>; guarded by <code>tests/unit/entry-isolation.test.ts</code>"). State explicitly that only <code>/cloudflare</code> is the Workers-safe subset, since the main barrel reaches <code>node:</code> through the testing walker.</li>
+          <li><code>CorpusError</code> now has 14 variants. Update the "Adding a 13th variant" note to "15th". <code>BUNDLE_REJECT_REASONS</code> is the single source for reasons. Adding one extends the failure generator automatically, but every <code>bundle-open</code> corruption case table needs a row.</li>
+          <li>Gotcha: the bundle manifest is a wire format. Changing the schema, <code>canonical_json</code>, <code>serialize_meta</code>, <code>observation_to_row</code>, or digest inputs breaks existing bundles and signatures. Bump <code>format_version</code> and keep a v1 reader.</li>
+          <li>Gotcha: <code>copy({ observations: true })</code> writes verbatim rows via <code>apply_batch</code> <code>observation_put</code>, never <code>observations.put</code> (which re-stamps <code>created_at</code>). An identical existing id is skipped, and a different one with the same id is a <code>validation_error</code>. Observations commit after the store's metadata. A destination without <code>apply_batch</code> gives <code>invalid_config</code>.</li>
+          <li>Gotcha: <code>open_bundle</code> is the only verification point, and <code>apply_bundle</code> takes only its <code>VerifiedBundle</code> brand. Raw observation rows bypass <code>observations.put</code>'s id validation, so <code>open_bundle</code> re-validates ids. <code>bundle_rejected</code> means permanent (ack rejected), and every other kind means transient (leave pending).</li>
+          <li>Gotcha: bundles require default data keys (<code>${store_id}/${content_hash}</code>). The spool's <code>.ack.json</code> is written inside the bundle directory before the state rename, and <code>prune</code> reads <code>acked_at</code> from it, not mtime.</li>
+          <li>Plans list: add <code>bundles.html</code> with its status.</li>
+        </ul>
+      </section>
+    </main>
+  </body>
+</html>
