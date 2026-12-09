@@ -197,5 +197,17 @@ export default define_lint_config({
 			files: ["sst.ts", "version-set.ts", "testing/registry.ts", "testing/vending/auto-load.ts"],
 			rules: { "@typescript-eslint/naming-convention": "off" },
 		},
+		{
+			// Vendored, byte-verbatim tsc output from the published @f0rbit/corpus@0.3.4
+			// tarball (tests/fixtures/compat/corpus-0.3.4/PROVENANCE.md) — compiled .d.ts files use
+			// tsc-emitted `import(...)` type annotations and drizzle-orm's `{}` config type parameters,
+			// neither of which occur in hand-authored source. Never hand-edit vendored fixtures; style
+			// rules for generated declaration output are scoped off here instead.
+			files: ["tests/fixtures/compat/corpus-0.3.4/**/*.d.ts"],
+			rules: {
+				"@typescript-eslint/consistent-type-imports": "off",
+				"@typescript-eslint/no-empty-object-type": "off",
+			},
+		},
 	],
 });
