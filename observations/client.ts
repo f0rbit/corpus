@@ -18,6 +18,7 @@ import type { ObservationsStorage, StorageQueryOpts } from "./storage.js";
 import { row_to_observation, row_to_meta, create_observation_row } from "./storage.js";
 import { resolve_observation_id } from "./id.js";
 import { as_error } from "../utils.js";
+import { try_catch, try_catch_async } from "../result.js";
 import { ok, err } from "../types.js";
 
 const query_keys = {
@@ -41,6 +42,64 @@ const query_keys_schema = z.strictObject(
 );
 
 type Emit = (event: CorpusEvent) => void;
+
+/**
+ * Storage-layer failures (a backend adapter rejecting, e.g. an unreadable
+ * on-disk file) surface as `storage_error` Results/events naming the failed
+ * operation — matching the drizzle layer's storage_error emit-and-end
+ * precedent. `validation_error` is reserved for caller-side input (query
+ * keys, put content schema).
+ */
+function storage_failure(operation: string) {
+	return (cause: unknown): CorpusError => ({ kind: "storage_error", cause: to_error(cause), operation });
+}
+
+function to_error(cause: unknown): Error {
+	return cause instanceof Error ? cause : new Error(String(cause));
+}
+
+/**
+ * Decodes one stored row; a row whose stored representation is not decodable
+ * (e.g. `content` is not valid JSON) is a storage-integrity failure, not a
+ * caller-input problem, so it carries `storage_error` with the row id in the
+ * cause message.
+ */
+function decode_row<T>(
+	row: ObservationRow,
+	operation: string,
+	decode: (row: ObservationRow) => T,
+): Result<T, CorpusError> {
+	return try_catch(
+		() => decode(row),
+		(cause) => ({
+			kind: "storage_error",
+			cause: new Error(`observation ${row.id}: stored row is not decodable: ${to_error(cause).message}`, { cause }),
+			operation,
+		}),
+	);
+}
+
+/**
+ * Drains a row iterable, converting a rejection (e.g. a backend adapter
+ * failing mid-iteration) into one error Result before ending — so callers
+ * can emit the error and stop instead of propagating a throw.
+ */
+async function* safe_row_steps(
+	storage: ObservationsStorage,
+	opts: ObservationQueryOpts,
+	operation: string,
+): AsyncGenerator<Result<ObservationRow, CorpusError>> {
+	const iterator = filtered_rows(storage, opts)[Symbol.asyncIterator]();
+	for (;;) {
+		const next = await try_catch_async(() => iterator.next(), storage_failure(operation));
+		if (!next.ok) {
+			yield err(next.error);
+			return;
+		}
+		if (next.value.done) return;
+		yield ok(next.value.value);
+	}
+}
 
 function check_query_keys(opts: ObservationQueryOpts, emit: Emit): boolean {
 	const parsed = query_keys_schema.safeParse(opts);
@@ -147,7 +206,9 @@ export function create_observations_client(
 				entity_key,
 			});
 
-			const result = await storage.put_row(row);
+			const stored = await try_catch_async(() => storage.put_row(row), storage_failure("observations.put_row"));
+			if (!stored.ok) return stored;
+			const result = stored.value;
 			if (!result.ok) return result;
 
 			const observation: Observation<T> = {
@@ -166,35 +227,59 @@ export function create_observations_client(
 		},
 
 		async get(id: string): Promise<Result<Observation, CorpusError>> {
-			const result = await storage.get_row(id);
+			const result = await try_catch_async(() => storage.get_row(id), storage_failure("observations.get_row"));
 			if (!result.ok) return result;
 
-			if (!result.value) {
+			const row_result = result.value;
+			if (!row_result.ok) return row_result;
+			if (!row_result.value) {
 				return err({ kind: "observation_not_found", id });
 			}
 
-			return ok(row_to_observation(result.value));
+			const decoded = decode_row(row_result.value, "observations.get", row_to_observation);
+			if (!decoded.ok) return decoded;
+			return ok(decoded.value);
 		},
 
 		async *query(opts: ObservationQueryOpts = {}): AsyncIterable<Observation> {
 			if (!check_query_keys(opts, emit)) return;
-			for await (const row of filtered_rows(storage, opts)) {
-				yield row_to_observation(row);
+			for await (const step of safe_row_steps(storage, opts, "observations.query_rows")) {
+				if (!step.ok) {
+					emit({ type: "error", error: step.error });
+					return;
+				}
+				const decoded = decode_row(step.value, "observations.query", row_to_observation);
+				if (!decoded.ok) {
+					emit({ type: "error", error: decoded.error });
+					return;
+				}
+				yield decoded.value;
 			}
 		},
 
 		async *query_meta(opts: ObservationQueryOpts = {}): AsyncIterable<ObservationMeta> {
 			if (!check_query_keys(opts, emit)) return;
-			for await (const row of filtered_rows(storage, opts)) {
-				yield row_to_meta(row);
+			for await (const step of safe_row_steps(storage, opts, "observations.query_rows")) {
+				if (!step.ok) {
+					emit({ type: "error", error: step.error });
+					return;
+				}
+				const decoded = decode_row(step.value, "observations.query_meta", row_to_meta);
+				if (!decoded.ok) {
+					emit({ type: "error", error: decoded.error });
+					return;
+				}
+				yield decoded.value;
 			}
 		},
 
 		async delete(id: string): Promise<Result<void, CorpusError>> {
-			const result = await storage.delete_row(id);
+			const result = await try_catch_async(() => storage.delete_row(id), storage_failure("observations.delete_row"));
 			if (!result.ok) return result;
 
-			if (!result.value) {
+			const deleted = result.value;
+			if (!deleted.ok) return deleted;
+			if (!deleted.value) {
 				return err({ kind: "observation_not_found", id });
 			}
 
@@ -202,7 +287,12 @@ export function create_observations_client(
 		},
 
 		async delete_by_source(source: SnapshotPointer): Promise<Result<number, CorpusError>> {
-			return storage.delete_by_source(source.store_id, source.version, source.path);
+			const deleted = await try_catch_async(
+				() => storage.delete_by_source(source.store_id, source.version, source.path),
+				storage_failure("observations.delete_by_source"),
+			);
+			if (!deleted.ok) return deleted;
+			return deleted.value;
 		},
 
 		async is_stale(pointer: SnapshotPointer): Promise<boolean> {
