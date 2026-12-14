@@ -1,0 +1,953 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>Plan: apply/copy filter + version GC</title>
+    <style>
+      :root {
+        --bg: #0d1117;
+        --panel: #161b22;
+        --border: #30363d;
+        --text: #c9d1d9;
+        --muted: #8b949e;
+        --accent: #58a6ff;
+        --todo: #6e7681;
+        --doing: #d29922;
+        --done: #2ea043;
+        --blocked: #f85149;
+        --decision: #db61a2;
+      }
+      html, body {
+        background: var(--bg);
+        color: var(--text);
+        font: 14px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        margin: 0;
+        padding: 2rem;
+      }
+      main {
+        max-width: 1100px;
+        margin: 0 auto;
+      }
+      h1, h2, h3 {
+        color: var(--text);
+        border-bottom: 1px solid var(--border);
+        padding-bottom: 0.3em;
+      }
+      h1 { font-size: 1.8rem; }
+      h2 { font-size: 1.4rem; margin-top: 2.5rem; }
+      h3 { font-size: 1.1rem; border: none; padding: 0; margin-top: 1.5rem; }
+      h4 {
+        font-size: 0.8em;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        color: var(--muted);
+        margin: 0 0 0.3em 0;
+      }
+      code, pre {
+        font-family: "SF Mono", Menlo, monospace;
+        font-size: 0.9em;
+      }
+      code {
+        background: var(--panel);
+        padding: 1px 6px;
+        border-radius: 4px;
+      }
+      pre {
+        background: var(--panel);
+        padding: 12px;
+        border-radius: 6px;
+        overflow-x: auto;
+        border: 1px solid var(--border);
+      }
+      .badge {
+        display: inline-block;
+        padding: 2px 8px;
+        border-radius: 999px;
+        font-size: 0.75em;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+      }
+      .badge.todo { background: var(--todo); color: #fff; }
+      .badge.doing { background: var(--doing); color: #000; }
+      .badge.done { background: var(--done); color: #fff; }
+      .badge.blocked { background: var(--blocked); color: #fff; }
+      .badge.decision { background: var(--decision); color: #fff; }
+      .badge.recommended { background: var(--accent); color: #000; }
+      .root-cause {
+        background: var(--panel);
+        border-left: 3px solid var(--accent);
+        padding: 0.75rem 1rem;
+        border-radius: 0 6px 6px 0;
+        margin: 1rem 0;
+      }
+      .root-cause p {
+        margin: 0.4em 0;
+      }
+      .option {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 1rem 1.25rem;
+        margin: 1rem 0;
+        opacity: 0.85;
+      }
+      .option.recommended {
+        opacity: 1;
+        border-color: var(--accent);
+        box-shadow: 0 0 0 1px var(--accent) inset;
+      }
+      .option > header {
+        display: flex;
+        gap: 0.75rem;
+        align-items: center;
+        margin-bottom: 0.5rem;
+      }
+      .option h3 {
+        margin: 0;
+        flex: 1;
+      }
+      .option h4 {
+        margin-top: 0.9rem;
+      }
+      .philosophy-score th:first-child,
+      .philosophy-score td:first-child {
+        width: 35%;
+      }
+      .philosophy-score td:nth-child(2) {
+        font-family: "SF Mono", Menlo, monospace;
+        font-weight: 600;
+        width: 60px;
+        text-align: center;
+      }
+      .recommendation {
+        background: rgba(88, 166, 255, 0.08);
+        border-left: 3px solid var(--accent);
+        padding: 0.75rem 1rem;
+        border-radius: 0 6px 6px 0;
+        margin: 1.5rem 0;
+      }
+      .recommendation h3 {
+        margin-top: 0;
+        border: none;
+        padding: 0;
+      }
+      .task {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 1rem 1.25rem;
+        margin: 1rem 0;
+      }
+      .task > header {
+        display: flex;
+        gap: 0.75rem;
+        align-items: center;
+        margin-bottom: 0.75rem;
+      }
+      .task h3 {
+        margin: 0;
+        flex: 1;
+      }
+      .meta {
+        display: grid;
+        grid-template-columns: max-content 1fr;
+        gap: 0.4em 1em;
+        font-size: 0.85em;
+        color: var(--muted);
+        margin: 0 0 0.75rem 0;
+      }
+      .meta dt {
+        font-weight: 600;
+        color: var(--text);
+      }
+      .meta dd {
+        margin: 0;
+      }
+      .task section {
+        margin-top: 0.75rem;
+      }
+      .proof {
+        background: rgba(46, 160, 67, 0.08);
+        border-left: 3px solid var(--done);
+        padding: 0.5rem 0.75rem;
+        border-radius: 0 6px 6px 0;
+      }
+      .empty-proof {
+        background: rgba(110, 118, 129, 0.08);
+        border-left: 3px solid var(--todo);
+        padding: 0.5rem 0.75rem;
+        color: var(--muted);
+        font-style: italic;
+        border-radius: 0 6px 6px 0;
+      }
+      .adversary {
+        background: rgba(219, 97, 162, 0.08);
+        border-left: 3px solid var(--decision);
+        padding: 0.5rem 0.75rem;
+        border-radius: 0 6px 6px 0;
+      }
+      .adversary ul {
+        margin: 0.3em 0;
+        padding-left: 1.5em;
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        margin: 1em 0;
+      }
+      th, td {
+        padding: 0.5em 0.75em;
+        text-align: left;
+        border-bottom: 1px solid var(--border);
+      }
+      th {
+        font-weight: 600;
+        color: var(--muted);
+        font-size: 0.8em;
+        text-transform: uppercase;
+      }
+      a { color: var(--accent); }
+      .phase {
+        margin: 2rem 0;
+        padding-left: 1rem;
+        border-left: 3px solid var(--accent);
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>Plan: apply/copy filter + version GC</h1>
+        <span class="badge recommended">approved</span>
+        <p><strong>Approved</strong> with all 16 recommended answers to the open questions ("go with recommendations"). Devpad: phase 1 <code>task_15689839-8deb-4cc0-9cc9-1ab902254c27</code>, phase 2 <code>task_6ab43944-39bc-4032-81a4-2b0c34cc9fe1</code>.</p>
+        <p>
+          LEAN plan for two bounded features filed from one real consumer (a local-first news reader that re-ships
+          every HN/RSS item on every poll: 23.6k items → ~457k versions, ~2.2 GB). <strong>#72</strong> adds an optional
+          per-version <code>filter</code> to <code>copy()</code> / <code>apply_bundle</code> / <code>drain</code> so
+          re-ships stop becoming new versions. <strong>#73</strong> adds a library-level <code>gc(backend, opts)</code>
+          that keeps the newest N versions per entity, protects referenced versions, and frees blobs by refcount.
+          Built on the backend surface that already exists. No backend interface changes, no breaking changes. Target is
+          <code>0.12.0</code>, shipped as one PR that closes both issues.
+        </p>
+      </header>
+
+      <section id="root-cause">
+        <h2>Root cause</h2>
+        <div class="root-cause">
+          <p><strong>Stated goal:</strong> (#72) let apply/drain/copy skip a candidate version; (#73) delete old versions and their blobs.</p>
+          <p><strong>Underlying need:</strong> an append-only store fed by an idempotent-ish producer grows without bound. The consumer needs <em>(a)</em> to stop writing redundant history at the point of ingest and <em>(b)</em> to reclaim the history already written. Each half alone is insufficient: a filter alone never shrinks the existing 2.2 GB, and gc alone just churns (every poll re-adds versions that gc then deletes).</p>
+          <p><strong>Why this matters:</strong> getting deletion wrong is the only way corpus can lose data. A gc that under-counts references, for example after a listing failed silently, or races a deduplicating writer, deletes live blobs. That leaves dangling metadata, which corpus otherwise guarantees can't happen (data is written before metadata everywhere). Safety is the design driver for #73. Ergonomics are secondary.</p>
+        </div>
+
+        <h3>Premise corrections</h3>
+        <ul>
+          <li><strong>#73 says "the backend interface has no delete operation".</strong> That's wrong. <code>MetadataClient.delete(store_id, version)</code> and <code>DataClient.delete(data_key)</code> exist on every built-in backend (<code>types.ts:258-290</code>; memory, file, cloudflare, remote-r2, layered all implement them). <code>Store.delete(version)</code> deletes metadata only and leaves the blob (<code>corpus.ts:346</code>). <code>BatchOp</code> already carries <code>meta_delete</code> and <code>observation_delete</code>, and transactions have <code>tx.delete</code> with tombstones. Observations have <code>delete</code> / <code>delete_by_source</code>. What is actually missing: (1) any <em>policy</em> layer (retention, refcount, protection), and (2) a <em>data listing</em> primitive. Without (2) blobs with no metadata (orphans) can't be found, but v1 gc doesn't need it (see Option B3 / out of scope). <strong>No backend interface change is needed for v1.</strong></li>
+          <li><strong>#72 says "copy() skips a version only when its data key is already present".</strong> That's imprecise. <code>copy()</code> skips a <em>version</em> when its version id already exists at dest, and skips a <em>blob transfer</em> when the <code>data_key</code> exists (<code>copy.ts:285, 317, 410</code>). A byte-identical re-ship under a new version id therefore costs a metadata row but no new blob. A re-ship whose volatile fields (fetch timestamp, score) changed costs both. That second case is the one the consumer actually has, and it's why a content-hash rule alone can't solve it. The filter has to be consumer-defined.</li>
+          <li><strong>Interaction the issues don't mention:</strong> after gc, re-draining an older still-pending bundle (or re-running <code>copy()</code> from a replica) <em>resurrects</em> deleted versions. <code>copy()</code> treats "version id absent at dest" as "missing". The #72 filter with a "newer than existing" rule is the fix, so the two features ship together.</li>
+          <li><strong>Stale forward reference:</strong> <code>backend/cloudflare.ts:159</code> already promises a <code>corpus.gc()</code> that lists R2 objects. That describes the deferred orphan sweep, not this gc. Reword it in phase 2.</li>
+        </ul>
+      </section>
+
+      <section id="alternatives">
+        <h2>Alternatives considered</h2>
+        <p>Two independent decisions. Real-world precedents are cited by URL and weren't re-fetched for this plan.</p>
+
+        <h3>#72 — skipping candidate versions</h3>
+
+        <article class="option recommended" id="option-a1">
+          <header>
+            <h3>Option A1: Destination-side <code>filter</code> callback on copy → apply_bundle → drain, plus a built-in <code>skip_unchanged</code></h3>
+            <span class="badge recommended">recommended</span>
+          </header>
+          <p><code>CopyOpts.filter?: CopyFilter</code> where <code>CopyFilter = (candidate, existing, ctx: { source; dest }) =&gt; boolean | Promise&lt;boolean&gt;</code>. <code>existing</code> is the dest's latest version in the candidate's <em>entity group</em>, and it advances to each accepted candidate within the run. <code>ApplyBundleOpts</code> forwards it, and <code>DrainOpts.apply</code> inherits it through the existing <code>Omit</code>. Also export a ready-made <code>skip_unchanged</code> filter (same content hash as <code>existing</code> ⇒ skip), the apply-side twin of <code>put({ if_changed })</code>.</p>
+          <h4>Real-world examples</h4>
+          <ul>
+            <li><strong>CouchDB / PouchDB filtered replication</strong>: a user-supplied filter function decides per document whether replication carries it. <a href="https://docs.couchdb.org/en/stable/replication/intro.html">source</a></li>
+            <li><strong>Kafka Connect <code>Filter</code> SMT + predicates</strong>: drop records in the sink pipeline before they're written. <a href="https://kafka.apache.org/documentation/#connect_predicates">source</a></li>
+          </ul>
+          <h4>Pros</h4>
+          <ul>
+            <li>Solves the volatile-field case: the consumer compares projected payloads via <code>ctx.source</code> / <code>ctx.dest</code> + <code>get_by_meta</code>. <code>ctx.source</code> is essential for <code>drain</code>, where the caller never holds the opened bundle.</li>
+            <li>Costs nothing on the batched path: dest is already listed once per store (<code>copy.ts:410</code>), and newest-first listing order gives latest-per-group for free.</li>
+            <li>Same callback fixes gc resurrection. <code>skip_unchanged</code> covers byte-identical re-ships with no consumer code.</li>
+          </ul>
+          <h4>Cons</h4>
+          <ul>
+            <li>Filter evaluation must be sequential per store (in-run <code>existing</code> depends on order), so an async payload-comparing filter adds latency proportional to candidates.</li>
+            <li>A consumer callback can throw. It needs an edge wrap (<code>try_catch_async</code> → <code>storage_error</code>).</li>
+            <li>The per-version path gains one dest listing per store when <code>filter</code> is set.</li>
+          </ul>
+          <h4>Philosophy alignment</h4>
+          <table class="philosophy-score">
+            <thead><tr><th>Principle</th><th>Score</th><th>Notes</th></tr></thead>
+            <tbody>
+              <tr><td>Single source of truth</td><td>5/5</td><td>One <code>entity_group()</code> helper defines "key" for both filter and gc. Latest-per-group derives from the backend's own documented list order rather than re-sorting.</td></tr>
+              <tr><td>Strictest types possible</td><td>4/5</td><td>Typed callback and an exported <code>CopyFilter</code>. The <code>boolean</code> return can't carry a typed error (a throw is mapped at the edge).</td></tr>
+              <tr><td>Compiler catches bugs</td><td>4/5</td><td><code>versions_filtered</code> is optional and present only when the filter is set, so existing consumers don't change and new ones see it in the type.</td></tr>
+              <tr><td>Inferred types propagate</td><td>5/5</td><td><code>DrainOpts.apply</code> inherits via <code>Omit</code>, so there's no new plumbing type.</td></tr>
+              <tr><td>In-memory repositories</td><td>5/5</td><td>Fully testable on memory/file/fake-D1/fake-S3 through the existing copy and bundle suites.</td></tr>
+            </tbody>
+          </table>
+        </article>
+
+        <article class="option" id="option-a2">
+          <header><h3>Option A2: Declarative dedupe mode only (<code>skip: "unchanged_hash"</code>)</h3></header>
+          <p>A literal-union option, with no callback: skip a candidate whose content hash equals dest's latest in its entity group.</p>
+          <h4>Real-world examples</h4>
+          <ul>
+            <li><strong>Elasticsearch <code>detect_noop</code></strong>: an update that doesn't change the source is a no-op. <a href="https://www.elastic.co/guide/en/elasticsearch/reference/current/docs-update.html">source</a></li>
+            <li><strong>rsync <code>--checksum</code></strong>: skip files whose checksum matches. <a href="https://download.samba.org/pub/rsync/rsync.1">source</a></li>
+          </ul>
+          <h4>Pros</h4><ul><li>Smallest surface. Can't throw. Fully serialisable (could even become a CLI flag).</li></ul>
+          <h4>Cons</h4><ul><li><strong>Doesn't solve the reported problem</strong>: volatile fields make hashes differ. It only removes metadata bloat for byte-identical re-ships. (A1 subsumes it as <code>skip_unchanged</code>.)</li></ul>
+          <h4>Philosophy alignment</h4>
+          <table class="philosophy-score">
+            <thead><tr><th>Principle</th><th>Score</th><th>Notes</th></tr></thead>
+            <tbody>
+              <tr><td>Single source of truth</td><td>5/5</td><td>Mirrors <code>if_changed</code> exactly.</td></tr>
+              <tr><td>Strictest types possible</td><td>5/5</td><td>Literal union.</td></tr>
+              <tr><td>Compiler catches bugs</td><td>5/5</td><td>No callback edge.</td></tr>
+              <tr><td>Inferred types propagate</td><td>5/5</td><td>Plain option.</td></tr>
+              <tr><td>In-memory repositories</td><td>5/5</td><td>Trivially testable.</td></tr>
+            </tbody>
+          </table>
+          <p>Scores perfectly on philosophy but fails the root need, so it's rejected as the primary mechanism and kept as A1's helper.</p>
+        </article>
+
+        <article class="option" id="option-a3">
+          <header><h3>Option A3: Producer-side only (docs + recipe, no API)</h3></header>
+          <p>Document that the producer should keep its own local store, normalise volatile fields out of the payload (or store them in a separate store), <code>put({ if_changed: true, entity_key })</code>, and <code>build_bundle</code>'s <code>fill</code> only the <code>unchanged === false</code> results.</p>
+          <h4>Real-world examples</h4>
+          <ul>
+            <li><strong>HTTP conditional requests (ETag / If-None-Match)</strong>: the producer avoids resending unchanged representations. <a href="https://developer.mozilla.org/en-US/docs/Web/HTTP/Conditional_requests">source</a></li>
+            <li><strong>Debezium / CDC</strong>: ship changes, not snapshots. <a href="https://debezium.io/documentation/reference/stable/architecture.html">source</a></li>
+          </ul>
+          <h4>Pros</h4><ul><li>Zero library change. Cuts bundle size and network as well as storage. It's the most efficient fix where the producer has state.</li></ul>
+          <h4>Cons</h4><ul><li>The producer must keep state. Every producer re-implements it. It doesn't protect dest from replays or resurrection after gc. Dest-side truth can't be consulted.</li></ul>
+          <h4>Philosophy alignment</h4>
+          <table class="philosophy-score">
+            <thead><tr><th>Principle</th><th>Score</th><th>Notes</th></tr></thead>
+            <tbody>
+              <tr><td>Single source of truth</td><td>3/5</td><td>The dedup rule lives in each producer.</td></tr>
+              <tr><td>Strictest types possible</td><td>3/5</td><td>Nothing new to type.</td></tr>
+              <tr><td>Compiler catches bugs</td><td>3/5</td><td>Neutral.</td></tr>
+              <tr><td>Inferred types propagate</td><td>4/5</td><td>Uses existing <code>PutResult.unchanged</code>.</td></tr>
+              <tr><td>In-memory repositories</td><td>4/5</td><td>Producer-testable on memory.</td></tr>
+            </tbody>
+          </table>
+          <p>Ship as a docs recipe <em>in addition to</em> A1 (it's the cheapest fix when available). It isn't sufficient alone.</p>
+        </article>
+
+        <article class="option" id="option-a4">
+          <header><h3>Option A4: No filter. Rely on gc (#73) to compact after the fact.</h3></header>
+          <p>Accept every re-ship and let periodic gc collapse history.</p>
+          <h4>Real-world examples</h4>
+          <ul>
+            <li><strong>Kafka log compaction</strong>: retain the latest value per key, asynchronously. <a href="https://kafka.apache.org/documentation/#compaction">source</a></li>
+            <li><strong>Bitcask merge</strong>: rewrite to drop superseded entries. <a href="https://riak.com/assets/bitcask-intro.pdf">source</a></li>
+          </ul>
+          <h4>Pros</h4><ul><li>One mechanism instead of two.</li></ul>
+          <h4>Cons</h4><ul><li>Write amplification forever (a blob per poll, then deleted). The dangerous delete path runs constantly instead of rarely. Old-bundle replays resurrect versions.</li></ul>
+          <h4>Philosophy alignment</h4>
+          <table class="philosophy-score">
+            <thead><tr><th>Principle</th><th>Score</th><th>Notes</th></tr></thead>
+            <tbody>
+              <tr><td>Single source of truth</td><td>4/5</td><td>One retention rule.</td></tr>
+              <tr><td>Strictest types possible</td><td>4/5</td><td>—</td></tr>
+              <tr><td>Compiler catches bugs</td><td>4/5</td><td>—</td></tr>
+              <tr><td>Inferred types propagate</td><td>4/5</td><td>—</td></tr>
+              <tr><td>In-memory repositories</td><td>5/5</td><td>—</td></tr>
+            </tbody>
+          </table>
+        </article>
+
+        <h3>#73 — version GC</h3>
+
+        <article class="option recommended" id="option-b1">
+          <header>
+            <h3>Option B1: Library <code>gc(backend, opts)</code>: metadata-driven, two-scan, metadata-before-blob</h3>
+            <span class="badge recommended">recommended</span>
+          </header>
+          <p>A pure module over the public <code>Backend</code> surface (like <code>copy.ts</code>, so it's Workers-safe and goes in the main barrel). The algorithm:</p>
+          <ol>
+            <li><strong>Scan</strong> every store (<code>list_stores</code>) and every observation through <code>collect_listing(opts.tracker, …)</code>. Any tracked error aborts before anything is deleted.</li>
+            <li><strong>Plan</strong> for the explicitly selected <code>stores</code>: group by entity, keep the first <code>keep_latest</code> per group in listing order, plus <code>created_at &gt;= keep_newer_than</code>, plus protected versions. Protected means observation pointers, the <code>protect</code> hook, and parents of any surviving version in <em>any</em> store, computed to a transitive fixpoint.</li>
+            <li><strong>Delete metadata</strong> (plus cascaded observations), in <code>apply_batch</code> chunks when available and sequentially otherwise.</li>
+            <li><strong>Rescan</strong> every store's metadata and recompute <code>data_key</code> refcounts.</li>
+            <li><strong>Delete</strong> only the candidate blobs that are still unreferenced.</li>
+          </ol>
+          <p><code>dry_run</code> stops after step 2.</p>
+          <h4>Real-world examples</h4>
+          <ul>
+            <li><strong>restic <code>forget --keep-last</code> + <code>prune</code></strong>: retention policy per group, then refcounted pack deletion. <a href="https://restic.readthedocs.io/en/stable/060_forget.html">source</a></li>
+            <li><strong>S3 lifecycle <code>NewerNoncurrentVersions</code></strong>: keep N newest noncurrent versions per key. <a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/lifecycle-configuration-examples.html">source</a></li>
+            <li><strong>Docker registry garbage-collect</strong>: mark/sweep. Its docs explicitly require read-only mode because of the same upload-vs-sweep race. <a href="https://distribution.github.io/distribution/about/garbage-collection/">source</a></li>
+          </ul>
+          <h4>Pros</h4>
+          <ul>
+            <li>No backend changes. Works on memory, file, cloudflare, remote (sequential) and layered.</li>
+            <li>The rescan closes the "reference added during gc" window for every writer whose metadata landed before the rescan. Only an in-flight deduplicating put remains as a residual window (see AD-9).</li>
+            <li>Silent listing failures can't cause data loss because <code>tracker</code> is required (AD-8).</li>
+            <li>Never produces dangling metadata: metadata goes first, blobs last. A crash leaks blobs (the safe direction).</li>
+          </ul>
+          <h4>Cons</h4>
+          <ul>
+            <li>Two full metadata scans per run (cheap on file with the 0.11 meta cache, paginated SQL on D1).</li>
+            <li>A crash between steps 3 and 5 leaks blobs that a later run can't find. Recovering them needs the deferred orphan sweep (B3).</li>
+            <li>Residual race with a concurrent deduplicating <code>put</code>. It's documented and self-healed by AD-10.</li>
+          </ul>
+          <h4>Philosophy alignment</h4>
+          <table class="philosophy-score">
+            <thead><tr><th>Principle</th><th>Score</th><th>Notes</th></tr></thead>
+            <tbody>
+              <tr><td>Single source of truth</td><td>5/5</td><td>Metadata is the only source of reference truth (as the cloudflare tx design already declares). Grouping is shared with #72 via <code>entity_group()</code>.</td></tr>
+              <tr><td>Strictest types possible</td><td>5/5</td><td><code>stores: readonly [string, ...string[]]</code> (non-empty), required <code>tracker</code>, <code>observations: "protect" | "cascade"</code>.</td></tr>
+              <tr><td>Compiler catches bugs</td><td>4/5</td><td>Forgetting the tracker or the store list is a compile error. <code>keep_latest &gt;= 1</code> is still a runtime check.</td></tr>
+              <tr><td>Inferred types propagate</td><td>5/5</td><td>Result-returning pipeline. <code>GcSummary</code> is exported.</td></tr>
+              <tr><td>In-memory repositories</td><td>5/5</td><td>Runs against all backends + fakes. Property laws plus a backend-equivalence run.</td></tr>
+            </tbody>
+          </table>
+        </article>
+
+        <article class="option" id="option-b2">
+          <header><h3>Option B2: <code>Store.prune(policy)</code> on the store handle</h3></header>
+          <p>Per-store method next to <code>Store.delete</code>.</p>
+          <h4>Real-world examples</h4>
+          <ul>
+            <li><strong>borg <code>prune</code></strong> (per-repo / per-archive-prefix). <a href="https://borgbackup.readthedocs.io/en/stable/usage/prune.html">source</a></li>
+            <li><strong>Postgres per-table <code>VACUUM</code></strong>. <a href="https://www.postgresql.org/docs/current/sql-vacuum.html">source</a></li>
+          </ul>
+          <h4>Pros</h4><ul><li>Discoverable. Typed by store.</li></ul>
+          <h4>Cons</h4><ul><li>Adding a required member to <code>Store&lt;T&gt;</code> breaks hand-rolled implementors (the <code>get_by_meta</code> precedent). A store handle can't see cross-store parents or shared <code>data_key</code>s, so it would still need a backend-wide scan. Stores that aren't registered (raw backend) can't be pruned.</li></ul>
+          <h4>Philosophy alignment</h4>
+          <table class="philosophy-score">
+            <thead><tr><th>Principle</th><th>Score</th><th>Notes</th></tr></thead>
+            <tbody>
+              <tr><td>Single source of truth</td><td>3/5</td><td>Refcount scope is unclear: per store or global.</td></tr>
+              <tr><td>Strictest types possible</td><td>4/5</td><td>—</td></tr>
+              <tr><td>Compiler catches bugs</td><td>4/5</td><td>—</td></tr>
+              <tr><td>Inferred types propagate</td><td>4/5</td><td>—</td></tr>
+              <tr><td>In-memory repositories</td><td>4/5</td><td>—</td></tr>
+            </tbody>
+          </table>
+        </article>
+
+        <article class="option" id="option-b3">
+          <header><h3>Option B3: Mark-and-sweep with a new <code>DataClient.list?</code> + grace period</h3></header>
+          <p>Add an optional data-listing primitive (with upload timestamps) to every backend. Sweep any blob that no metadata references and that is older than a grace period.</p>
+          <h4>Real-world examples</h4>
+          <ul>
+            <li><strong><code>git gc</code> / <code>gc.pruneExpire</code></strong>: unreachable objects are pruned only after a grace period, which covers in-flight writers. <a href="https://git-scm.com/docs/git-gc">source</a></li>
+            <li><strong>restic prune</strong> repacks unreferenced data. <a href="https://restic.readthedocs.io/en/stable/060_forget.html">source</a></li>
+          </ul>
+          <h4>Pros</h4><ul><li>Recovers every orphan: gc crash leaks, aborted-transaction R2 orphans (README todo), interrupted <code>copy()</code>. The grace period removes the writer race properly.</li></ul>
+          <h4>Cons</h4><ul><li>A new optional primitive across five backends plus fakes (memory has no timestamps; file needs <code>stat</code>; R2/S3 list pagination). Larger surface than either issue asks for. Not needed to reclaim the consumer's 2.2 GB.</li></ul>
+          <h4>Philosophy alignment</h4>
+          <table class="philosophy-score">
+            <thead><tr><th>Principle</th><th>Score</th><th>Notes</th></tr></thead>
+            <tbody>
+              <tr><td>Single source of truth</td><td>4/5</td><td>Physical storage becomes a second truth for "what exists".</td></tr>
+              <tr><td>Strictest types possible</td><td>4/5</td><td>—</td></tr>
+              <tr><td>Compiler catches bugs</td><td>4/5</td><td>The optional member forces <code>if (!list)</code> handling.</td></tr>
+              <tr><td>Inferred types propagate</td><td>4/5</td><td>—</td></tr>
+              <tr><td>In-memory repositories</td><td>4/5</td><td>Fakes need timestamp simulation.</td></tr>
+            </tbody>
+          </table>
+          <p>The right <em>follow-up</em> (<code>gc({ orphans: true, grace })</code>). Deferred.</p>
+        </article>
+
+        <article class="option" id="option-b4">
+          <header><h3>Option B4: Compaction by copy-into-fresh-backend (+ #72 filter) and swap</h3></header>
+          <p>No delete code: <code>copy(old, fresh, { filter: keep_latest_per_group })</code>, then the consumer swaps backends.</p>
+          <h4>Real-world examples</h4>
+          <ul>
+            <li><strong>Postgres <code>VACUUM FULL</code></strong> rewrites the table into a new file. <a href="https://www.postgresql.org/docs/current/sql-vacuum.html">source</a></li>
+            <li><strong>Cassandra compaction</strong> writes new SSTables and drops old ones. <a href="https://cassandra.apache.org/doc/latest/cassandra/managing/operating/compaction/index.html">source</a></li>
+          </ul>
+          <h4>Pros</h4><ul><li>No race and no partial state. The reuse of #72 is elegant.</li></ul>
+          <h4>Cons</h4><ul><li>Needs 2× space and a consumer-managed swap (not possible for a D1 binding in a deployed Worker). This is basically what the consumer does today, minus the invariants. The filter sees candidates oldest-first, so "keep latest N" needs a lookahead it doesn't have.</li></ul>
+          <h4>Philosophy alignment</h4>
+          <table class="philosophy-score">
+            <thead><tr><th>Principle</th><th>Score</th><th>Notes</th></tr></thead>
+            <tbody>
+              <tr><td>Single source of truth</td><td>4/5</td><td>—</td></tr>
+              <tr><td>Strictest types possible</td><td>4/5</td><td>—</td></tr>
+              <tr><td>Compiler catches bugs</td><td>4/5</td><td>—</td></tr>
+              <tr><td>Inferred types propagate</td><td>4/5</td><td>—</td></tr>
+              <tr><td>In-memory repositories</td><td>5/5</td><td>—</td></tr>
+            </tbody>
+          </table>
+        </article>
+
+        <section class="recommendation">
+          <h3>Recommendation: A1 (+ A3 as a docs recipe) and B1 (B3 deferred)</h3>
+          <p><strong>A1</strong> is the only #72 option that solves the volatile-field case (avg 4.6). A2's perfect score doesn't matter because it misses the root need, so it ships inside A1 as <code>skip_unchanged</code>. The producer-side recipe (A3) goes in the bundles guide as the first thing to try. <strong>B1</strong> (avg 4.8) reclaims storage using only primitives that already exist. Its safety comes from four mechanisms: the required error tracker, the explicit store list, the rescan before blob deletion, and metadata-before-blob ordering. The two things it can't do (sweep blobs leaked by a crash, fully close the dedup-put race) are exactly what B3 adds later without changing B1's API.</p>
+        </section>
+      </section>
+
+      <section id="affected-areas">
+        <h2>Affected areas</h2>
+        <table>
+          <thead><tr><th>Path</th><th>Change</th></tr></thead>
+          <tbody>
+            <tr><td><code>entity-group.ts</code> (new)</td><td><code>entity_group(meta)</code> (group key: <code>entity_key</code> or an <code>UNKEYED</code> sentinel) + <code>latest_by_group(newest_first)</code>. Workers-safe, no imports beyond <code>types.ts</code>.</td></tr>
+            <tr><td><code>copy.ts</code></td><td><code>CopyFilter</code>, <code>CopyOpts.filter</code>, <code>versions_filtered?</code> on summary + <code>store_done</code>, <code>version_skipped.reason?: "filtered"</code>, filter stage in both store drivers, observation drop for filtered versions, <code>skip_unchanged</code>.</td></tr>
+            <tr><td><code>bundle/apply.ts</code>, <code>bundle/types.ts</code></td><td>Forward <code>filter</code>. Add <code>StoreApplyStats.versions_filtered?</code> (present only when the filter is set). <code>bundle/drain.ts</code> is unchanged (inherits via <code>Omit</code>). Doc comment only.</td></tr>
+            <tr><td><code>gc.ts</code> (new)</td><td><code>gc()</code>, <code>GcOpts</code>, <code>GcSummary</code>, <code>GcStoreStats</code>, <code>GcProgressEvent</code>.</td></tr>
+            <tr><td><code>corpus.ts</code></td><td>Dedup self-heal in <code>do_put</code> and the tx put path (AD-10, pending Q11).</td></tr>
+            <tr><td><code>index.ts</code></td><td>Export <code>gc</code> + types, <code>CopyFilter</code>, <code>skip_unchanged</code>.</td></tr>
+            <tr><td><code>backend/cloudflare.ts</code></td><td>Reword the stale <code>corpus.gc()</code> comment (line ~159) to point at the deferred orphan sweep.</td></tr>
+            <tr><td><code>tests/integration/copy-filter.test.ts</code>, <code>tests/integration/bundle-apply.test.ts</code>, <code>tests/integration/bundle-drain.test.ts</code></td><td>New/extended filter coverage.</td></tr>
+            <tr><td><code>tests/property/copy-laws.test.ts</code></td><td>Filter laws (identity filter ≡ no filter; reject-all copies nothing).</td></tr>
+            <tr><td><code>tests/integration/gc.test.ts</code>, <code>tests/property/gc-laws.test.ts</code> (new)</td><td>gc contract across all backends + laws.</td></tr>
+            <tr><td><code>tests/mutations/copy-filter.ts</code>, <code>tests/mutations/gc.ts</code> (new), <code>tests/mutations/guards.ts</code></td><td>Mutation manifests. Add the gc safety mutants to <code>guards.ts</code>.</td></tr>
+            <tr><td><code>docs/src/content/docs/api/copy.mdx</code>, <code>api/bundle.mdx</code>, <code>guides/bundles.mdx</code>, <code>api/gc.mdx</code> (new), <code>guides/entities.mdx</code>, <code>docs/astro.config.mjs</code></td><td>API + guide pages (the producer-side recipe, the retention guide), sidebar entry.</td></tr>
+            <tr><td><code>README.md</code>, <code>package.json</code>, <code>AGENTS.md</code></td><td>Feature list, the orphan-gc todo reworded to "orphan sweep", version → <code>0.12.0</code>, Gotchas.</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section id="architecture-decisions">
+        <h2>Architecture decisions</h2>
+        <ol>
+          <li id="ad-1"><strong>AD-1 "Key" = entity group.</strong> <code>entity_group(meta) = meta.entity_key ?? UNKEYED</code>, per store. Unkeyed versions form one group per store and <em>never</em> mix with keyed ones. This matches the 0.9 exact-match rule ("an unkeyed record never matches a keyed filter"). Without that separation, gc's keep-N could let keyed versions count towards unkeyed retention. Note the difference from <code>put({ if_changed })</code> without <code>entity_key</code>, which compares against the store-wide latest (keyed included). For the filter's <code>existing</code> this only matters in mixed stores. <span class="badge decision">decision</span> (Q3)</li>
+          <li id="ad-2"><strong>AD-2 Latest-per-group comes from listing order.</strong> <code>metadata.list</code> is newest-first with insertion-order tie-break on every backend (AGENTS.md Gotcha #1), so "first seen per group" is "latest". There's no re-sort and no version-string comparison. The filter and gc share this.</li>
+          <li id="ad-3"><strong>AD-3 Filter evaluation.</strong> Per store: candidates are versions not already present at dest. They're visited <em>oldest-first</em> (reverse of the listing) and sequentially. <code>existing</code> starts as dest's latest in the group and advances to each accepted candidate that is newer, or equal in time and later in insertion order. So in-bundle duplicates are filtered too, and <code>existing</code> always equals what <code>get_latest</code> would return after commit. Filtering happens before any blob transfer, so rejected versions transfer nothing. <code>dry_run</code> runs the filter, because filters are read-only by contract. The filter runs whether or not batching is on. When <code>filter</code> is set on the per-version path, dest is listed once per store to build the latest map. If the dest listing fails silently, <code>existing</code> becomes <code>undefined</code> and the result is an extra copy, never a loss.</li>
+          <li id="ad-4"><strong>AD-4 Filter output shape stays byte-identical when unset.</strong> <code>CopySummary.versions_filtered?</code>, <code>store_done.versions_filtered?</code>, <code>StoreApplyStats.versions_filtered?</code> and <code>observations.filtered?</code> are present only when <code>filter</code> is set, like the 0.11 <code>observations</code> precedent. Filtered versions are <em>not</em> added to <code>versions_skipped</code>, which keeps meaning "already present". They emit <code>{ type: "version_skipped", …, reason: "filtered" }</code>: an optional field on the existing variant, not a new union member, so exhaustive switches over <code>CopyProgressEvent</code> keep compiling. <code>clone --json</code> is untouched (the CLI can't pass a function). <span class="badge decision">decision</span> (Q4)</li>
+          <li id="ad-5"><strong>AD-5 Observations of filtered versions are dropped.</strong> On the observation pass, rows whose <code>source.version</code> was filtered (and isn't already present at dest) are skipped and counted in <code>observations.filtered</code>. Otherwise they'd dangle at dest. Parent links to filtered versions are <em>not</em> enforced. That's the same as today's <code>tags</code> filter, which can already break parent closure. (Q5)</li>
+          <li id="ad-6"><strong>AD-6 Filter failure is a transient error.</strong> The call is wrapped with <code>try_catch_async</code>. A throw or rejection aborts the store with <code>storage_error</code> (<code>operation: "copy.filter"</code>, cause = the thrown value), so <code>drain</code> stops and retries the bundle rather than acking it rejected. <code>open_bundle</code> still digest-verifies every blob, filtered or not, because verification precedes apply. (Q6, issue Q3)</li>
+          <li id="ad-7"><strong>AD-7 gc requires an explicit, non-empty <code>stores</code>.</strong> There's no implicit all-store gc. <code>version-sets</code> and <code>pipeline-templates</code> are unkeyed single-group stores where <code>keep_latest: 1</code> would wipe rollback history, and corpus can't parse the consumer-defined <code>*_ref</code> strings inside manifests. So they're protected by never being selected unless named. If they are named, parent links (<code>promote</code>'s <code>promoted_from</code>) protect each kept version's lineage transitively, and the <code>protect</code> hook covers <code>template_ref</code>-style references. The reference <em>scan</em> still spans every store. <span class="badge decision">decision</span> (Q8)</li>
+          <li id="ad-8"><strong>AD-8 gc requires <code>tracker: ErrorTracker</code>.</strong> Listings end silently on failure. A truncated scan under-counts references, and under-counting means deleting live blobs. Every gc listing goes through <code>collect_listing(tracker, …)</code>. Any tracked error during scan or rescan aborts before the next destructive step. The tracker must be the one wired into the backend's <code>on_event</code> via <code>with_error_tracking()</code>. That can't be verified at runtime, so it's documented loudly and typed as required so it can't be forgotten. <code>list_stores</code> absence → <code>invalid_config</code> (a global refcount is impossible without it). <span class="badge decision">decision</span> (Q9)</li>
+          <li id="ad-9"><strong>AD-9 Ordering, crash and race model.</strong>
+            <ul>
+              <li><strong>Order:</strong> every selected store's metadata is deleted first (chunked <code>meta_delete</code> + cascaded <code>observation_delete</code> in the <em>same</em> <code>apply_batch</code> chunk, so the pair is atomic), then <em>one</em> rescan of all stores, then blob deletes via <code>data.delete</code> under <code>parallel_map(concurrency)</code>. There's no <code>data_delete</code> BatchOp and none is needed: blob deletion is idempotent and not transactional.</li>
+              <li><strong>Crash:</strong> never dangling metadata. It can leak unreferenced blobs, bounded by one run's freed set, which a re-run can't see (it's metadata-driven). Recovering them is the deferred orphan sweep.</li>
+              <li><strong>Re-run:</strong> idempotent (law).</li>
+              <li><strong>Residual race:</strong> a <code>put</code> whose <code>find_by_hash</code> found a version gc is deleting, and whose <code>metadata.put</code> lands after gc's rescan but before the blob delete, ends up pointing at a deleted blob. The window is one metadata round trip per deduplicating put. It's documented: "pause writers to the selected stores, or accept the window" (same stance as Docker registry's read-only requirement). AD-10 makes it self-healing.</li>
+              <li><strong>Per backend:</strong> memory and file apply chunks atomically (file under its per-store lock + staged rename). Cloudflare uses a D1 batch then R2 deletes. Remote has no <code>apply_batch</code>, so it deletes sequentially and is re-runnable. <code>observations: "cascade"</code> on remote uses <code>observations.delete</code> per row. Layered: batched deletes reach only the bottom write layer, so pass <code>batch: false</code> to fan <code>metadata.delete</code> out. Read-only cache layers are never updated by any delete path (a pre-existing layered limitation, documented).</li>
+            </ul>
+            <span class="badge decision">decision</span> (Q11, Q12)
+          </li>
+          <li id="ad-10"><strong>AD-10 Put dedup self-heal.</strong> In <code>do_put</code> (<code>corpus.ts:129</code>) and the tx put path (<code>corpus.ts:534</code>), when <code>find_by_hash</code> dedups onto an existing <code>data_key</code>, check <code>data.exists(data_key)</code> and re-upload the in-hand bytes if it's missing. Without this, a version left dangling by the AD-9 race is <em>permanent</em>: every later put of the same content dedups onto the dangling key. Cost: one <code>exists</code> per dedup-hit put. <code>if_changed</code> no-ops return before this point and pay nothing. (Q11)</li>
+          <li id="ad-11"><strong>AD-11 gc retention semantics.</strong>
+            <ul>
+              <li><code>keep_latest</code> is an integer &gt;= 1, default 1. 0 or a non-integer → <code>invalid_config</code>, so no group is ever emptied by retention.</li>
+              <li><code>keep_newer_than</code> keeps <code>created_at &gt;= t</code>.</li>
+              <li>Keep rules are a union.</li>
+              <li><code>protect(meta)</code> is called only for deletion candidates and is wrapped like AD-6. A throw → <code>storage_error</code> (<code>operation: "gc.protect"</code>), nothing deleted.</li>
+              <li>Parent protection: any version listed in <code>parents</code> of a <em>surviving</em> version (any store) survives, to a fixpoint.</li>
+              <li>Observations: <code>"protect"</code> (default) keeps any version named by an observation's <code>source</code> or <code>derived_from</code>. <code>"cascade"</code> deletes observations whose <code>source</code> is deleted, while <code>derived_from</code> references still protect (provenance is never silently cut). With cascade but no <code>apply_batch</code>, the observation is deleted <em>before</em> its version's metadata, so a crash never leaves an observation pointing at a missing version. Backend without <code>observations</code>: nothing to protect.</li>
+            </ul>
+            (Q10)
+          </li>
+          <li id="ad-12"><strong>AD-12 gc batching.</strong> <code>batch</code> defaults to true when <code>apply_batch</code> exists. <code>batch_size</code> defaults to 1000: <code>meta_delete</code> binds 2 params, far under D1 limits, and the file backend rewrites <code>_meta.json</code> once per chunk, so larger chunks matter a lot for 400k-version stores. Pass <code>batch_size: Infinity</code>-like large values for a single file-backend commit per store. (Q13)</li>
+          <li id="ad-13"><strong>AD-13 Placement.</strong> <code>gc.ts</code> imports only <code>types</code>, <code>result</code>, <code>concurrency</code>, <code>listing</code>, <code>entity-group</code> → Workers-safe, exported from the main barrel like <code>copy</code> (not <code>/cloudflare</code>, matching <code>copy</code>). It's library-only in v1. The CLI stays read-only + <code>clone</code>, and a <code>corpus gc --dry-run</code> is a follow-up. (Q14) In a Worker, large gc runs hit subrequest limits. The docs recommend running gc from a laptop via <code>@f0rbit/corpus/remote</code> or a scheduled job with chunked <code>stores</code>.</li>
+        </ol>
+      </section>
+
+      <section id="phases">
+        <h2>Phases</h2>
+        <p>Executed by the build stage: background coders write diffs only — no commits, no builds/tests. Disjoint-file tasks share the checkout; overlapping work uses per-coder worktrees, integrated linearly by the reviewer. Sequential execution is for true ordering dependencies. The reviewer runs the full gate per unit, fixes failures, and commits. Verification, the adversary checklist, and proof are captured ONCE per phase, after all of the phase's tasks land, not per task. ONE PR at the end of phase 2 closes #72 and #73.</p>
+
+        <section class="phase" id="phase-1">
+          <header>
+            <h3>Phase 1: Per-version filter on copy / apply_bundle / drain (#72)</h3>
+            <span class="badge todo">todo</span>
+          </header>
+          <p>Adds the shared entity-group helper and the filter stage. Output is byte-identical for every caller that doesn't set <code>filter</code>.</p>
+          <dl class="meta">
+            <dt>Devpad task</dt>
+            <dd><code>task_15689839-8deb-4cc0-9cc9-1ab902254c27</code></dd>
+            <dt>Mode</dt>
+            <dd>1.1 first (it defines the API). Then 1.2 (tests) and 1.3 (docs) in parallel as background coders on disjoint files, sharing the checkout.</dd>
+          </dl>
+
+          <article class="task" id="task-1-1">
+            <header><h3>Task 1.1: entity-group helper + filter stage in copy, forwarded through apply_bundle</h3><span class="badge todo">todo</span></header>
+            <dl class="meta">
+              <dt>Files</dt>
+              <dd><code>entity-group.ts</code> (new), <code>copy.ts</code>, <code>bundle/apply.ts</code>, <code>bundle/types.ts</code>, <code>bundle/drain.ts</code> (doc only), <code>index.ts</code></dd>
+              <dt>Dependencies</dt>
+              <dd>none</dd>
+            </dl>
+            <section data-kind="scope">
+              <h4>Scope</h4>
+              <p><code>entity-group.ts</code>: <code>entity_group(meta): string</code> (a sentinel no real <code>entity_key</code> can equal, e.g. a <code>"\u0000unkeyed"</code> const) and <code>latest_by_group(metas_newest_first): Map&lt;string, SnapshotMeta&gt;</code> (AD-1/2).</p>
+              <p><code>copy.ts</code>:</p>
+              <ul>
+                <li>Export <code>type CopyFilter = (candidate: SnapshotMeta, existing: SnapshotMeta | undefined, ctx: { source: Backend; dest: Backend }) =&gt; boolean | Promise&lt;boolean&gt;</code> and <code>skip_unchanged: CopyFilter</code> (<code>existing === undefined || existing.content_hash !== candidate.content_hash</code>).</li>
+                <li>Add <code>CopyOpts.filter?</code>.</li>
+                <li>Factor a <code>select_candidates(…)</code> stage used by both <code>copy_store_batched</code> (reuse its existing dest listing) and <code>copy_store_per_version</code> (list dest once when <code>filter</code> is set; keep the per-version presence <code>metadata.get</code> for unfiltered runs). Implement the AD-3 ordering and advancing <code>existing</code>, and AD-6 wrapping.</li>
+                <li>Emit <code>version_skipped</code> with <code>reason: "filtered"</code>.</li>
+                <li>Add <code>versions_filtered?</code> to <code>CopySummary</code> and <code>store_done</code>.</li>
+                <li>In <code>copy_store_observations</code>, drop rows whose source version was filtered and count them in <code>observations.filtered?</code> (AD-4/5).</li>
+                <li>Update the module doc (filter section) and the Workers-safe import list.</li>
+              </ul>
+              <p><code>bundle/apply.ts</code>: forward <code>filter</code>. Fold <code>versions_filtered</code> into <code>StoreApplyStats</code> (optional field) only when set.</p>
+              <p><code>index.ts</code>: export <code>CopyFilter</code>, <code>skip_unchanged</code>.</p>
+            </section>
+            <section data-kind="acceptance">
+              <h4>Acceptance</h4>
+              <pre>bun run typecheck
+bun test tests/integration/copy.test.ts tests/integration/bundle-apply.test.ts tests/integration/bundle-drain.test.ts</pre>
+              <p>Expected: typecheck clean and every existing copy/bundle test passes unchanged, which shows the unset filter is byte-identical. The coder states how the diff keeps <code>versions_filtered</code> absent when <code>filter</code> is unset.</p>
+            </section>
+          </article>
+
+          <article class="task" id="task-1-2">
+            <header><h3>Task 1.2: filter tests, laws, mutation manifest</h3><span class="badge todo">todo</span></header>
+            <dl class="meta">
+              <dt>Files</dt>
+              <dd><code>tests/integration/copy-filter.test.ts</code>, <code>tests/unit/entity-group.test.ts</code>, <code>tests/integration/bundle-filter.test.ts</code>, <code>tests/property/copy-filter-laws.test.ts</code>, <code>tests/mutations/copy-filter.ts</code> (all new; existing test files untouched per the new-tests-in-new-files rule)</dd>
+              <dt>Dependencies</dt>
+              <dd>Task 1.1</dd>
+            </dl>
+            <section data-kind="scope">
+              <h4>Scope</h4>
+              <p>Integration tests, each run on both the batched and per-version paths and over memory + file + cloudflare-fake + remote-fake dests (reuse <code>copy.test.ts</code> factories):</p>
+              <ul>
+                <li><code>existing</code> is the dest latest per entity, with the unkeyed group kept separate.</li>
+                <li>In-run duplicates: three candidates for one key, with <code>skip_unchanged</code> → only the first distinct hash lands, and <code>existing</code> advances.</li>
+                <li>A candidate older than dest latest doesn't move <code>existing</code>.</li>
+                <li>Filtered versions transfer no blob (<code>data_copied</code> count).</li>
+                <li><code>dry_run</code> counts match the real run.</li>
+                <li>Observations of filtered versions are dropped and counted.</li>
+                <li>A throwing or rejecting filter → <code>storage_error</code> <code>copy.filter</code>, nothing committed for that store.</li>
+                <li>An async payload-comparing filter using <code>ctx.source</code> / <code>ctx.dest</code> + <code>get_by_meta</code> (the news-reader scenario: a volatile field ignored).</li>
+                <li>Summary/event shapes without a filter are deep-equal to 0.11 (explicit <code>"versions_filtered" in</code> absence checks).</li>
+              </ul>
+              <p>Drain:</p>
+              <ul>
+                <li><code>DrainOpts.apply.filter</code> applies. A filter throw leaves the bundle pending, not rejected.</li>
+                <li>Replaying an older bundle after newer data with a "newer-than-existing" filter doesn't resurrect anything.</li>
+              </ul>
+              <p>Laws in <code>copy-laws</code>:</p>
+              <ul>
+                <li><code>filter: () =&gt; true</code> ≡ no filter (dest state and counts, excluding <code>versions_filtered: 0</code>).</li>
+                <li><code>() =&gt; false</code> leaves dest unchanged.</li>
+              </ul>
+              <p>Mutation manifest: drop <code>existing</code> advancement, iterate newest-first, count filtered as skipped, transfer before filtering, keep observations of filtered versions, swallow filter throw.</p>
+            </section>
+            <section data-kind="acceptance">
+              <h4>Acceptance</h4>
+              <pre>bun test tests/integration/copy-filter.test.ts tests/integration/bundle-apply.test.ts tests/integration/bundle-drain.test.ts tests/property/copy-laws.test.ts
+bun run mutate tests/mutations/copy-filter.ts</pre>
+              <p>Expected: all pass. Every mutant is KILLED on the new side, or dropped with a why-comment as equivalent.</p>
+            </section>
+          </article>
+
+          <article class="task" id="task-1-3">
+            <header><h3>Task 1.3: filter docs + producer-side recipe</h3><span class="badge todo">todo</span></header>
+            <dl class="meta">
+              <dt>Files</dt>
+              <dd><code>docs/src/content/docs/api/copy.mdx</code>, <code>docs/src/content/docs/api/bundle.mdx</code>, <code>docs/src/content/docs/guides/bundles.mdx</code></dd>
+              <dt>Dependencies</dt>
+              <dd>Task 1.1 (API frozen by this plan, so it can run in parallel with 1.2)</dd>
+            </dl>
+            <section data-kind="scope">
+              <h4>Scope</h4>
+              <p>API reference for <code>filter</code>, <code>CopyFilter</code>, <code>skip_unchanged</code>, <code>versions_filtered</code>, and <code>reason: "filtered"</code>. Cover the AD-3 ordering semantics and AD-6 error mapping.</p>
+              <p>New guide section "Stopping re-ships", in this order:</p>
+              <ol>
+                <li>Producer-side first: normalise volatile fields out of the payload, <code>put({ if_changed, entity_key })</code> into a local store, and only <code>fill</code> changed items.</li>
+                <li>Dest-side <code>skip_unchanged</code>.</li>
+                <li>A custom payload-comparing filter via <code>ctx</code>.</li>
+                <li>The gc-resurrection note.</li>
+              </ol>
+              <p>All fences typecheck (no <code>nocheck</code> unless the snippet is a deliberate fragment).</p>
+            </section>
+            <section data-kind="acceptance">
+              <h4>Acceptance</h4>
+              <pre>bun run docs:check
+bun run docs:build</pre>
+              <p>Expected: both exit 0, and <code>llms.txt</code> is regenerated.</p>
+            </section>
+          </article>
+
+          <section data-kind="verification">
+            <h4>Phase verification</h4>
+            <pre>bun run gate
+bun run mutate tests/mutations/guards.ts</pre>
+            <p>Expected: gate exits 0 (includes the per-file 80% coverage gate; <code>entity-group.ts</code> must clear it) and guards show 0 regressions. Run once by the REVIEWER after all diffs land.</p>
+          </section>
+
+          <section data-kind="adversary">
+            <h4>Adversary checklist (whole phase)</h4>
+            <div class="adversary">
+              <ul>
+                <li>No <code>any</code> or new <code>as</code> casts. The filter wrap uses <code>try_catch_async</code>, with no inline try/catch outside <code>result.ts</code>.</li>
+                <li>With no <code>filter</code>: the summary, <code>store_done</code>, <code>StoreApplyStats</code> and progress events contain no new keys (<code>clone --json</code> byte-identical).</li>
+                <li>Filter candidates exclude versions already present at dest. Filtered versions never reach <code>transfer_data</code>, even in <code>dry_run</code>.</li>
+                <li>No version strings are compared anywhere. Ordering comes only from listing order or <code>created_at</code> plus insertion order.</li>
+                <li>Unkeyed and keyed versions never share a group. The sentinel can't collide with a real <code>entity_key</code>.</li>
+                <li><code>copy.ts</code> and <code>entity-group.ts</code> import no Node built-ins (Workers-safe).</li>
+              </ul>
+            </div>
+          </section>
+
+          <section data-kind="proof">
+            <h4>Proof</h4>
+            <div class="empty-proof">To be filled by the reviewer at unit close: commit SHA(s), gate output excerpt.</div>
+          </section>
+        </section>
+
+        <section class="phase" id="phase-2">
+          <header>
+            <h3>Phase 2: Version GC (#73) + dedup self-heal + 0.12.0 release prep</h3>
+            <span class="badge todo">todo</span>
+          </header>
+          <p>Adds <code>gc()</code> per AD-7…AD-13, the put self-heal (AD-10), docs, and the version bump. Ends with ONE PR closing #72 + #73.</p>
+          <dl class="meta">
+            <dt>Devpad task</dt>
+            <dd><code>task_6ab43944-39bc-4032-81a4-2b0c34cc9fe1</code></dd>
+            <dt>Mode</dt>
+            <dd>2.1 and 2.2 run in parallel (disjoint files: <code>gc.ts</code>/<code>index.ts</code>/<code>backend/cloudflare.ts</code> vs <code>corpus.ts</code>). Then 2.3 (tests) and 2.4 (docs/release) run in parallel.</dd>
+          </dl>
+
+          <article class="task" id="task-2-1">
+            <header><h3>Task 2.1: <code>gc()</code> core</h3><span class="badge todo">todo</span></header>
+            <dl class="meta">
+              <dt>Files</dt>
+              <dd><code>gc.ts</code> (new), <code>index.ts</code>, <code>backend/cloudflare.ts</code> (comment only)</dd>
+              <dt>Dependencies</dt>
+              <dd>Phase 1 (<code>entity-group.ts</code>)</dd>
+            </dl>
+            <section data-kind="scope">
+              <h4>Scope</h4>
+              <pre>export type GcOpts = {
+  stores: readonly [string, ...string[]];
+  tracker: ErrorTracker;
+  keep_latest?: number;            // int &gt;= 1, default 1
+  keep_newer_than?: Date;
+  protect?: (meta: SnapshotMeta) =&gt; boolean | Promise&lt;boolean&gt;;
+  observations?: "protect" | "cascade";   // default "protect"
+  dry_run?: boolean;
+  batch?: boolean;                 // default true when apply_batch exists
+  batch_size?: number;             // default 1000
+  concurrency?: number;            // blob deletes, default 4
+  on_progress?: (e: GcProgressEvent) =&gt; void;   // store_start | store_planned | store_done
+};
+export type GcStoreStats = { versions_deleted: number; versions_kept: number; blobs_deleted: number; bytes_freed: number };
+export type GcSummary = GcStoreStats &amp; {
+  stores: string[]; dry_run: boolean; per_store: Record&lt;string, GcStoreStats&gt;;
+  observations_deleted?: number;   // present only with observations: "cascade"
+};
+export function gc(backend: Backend, opts: GcOpts): Promise&lt;Result&lt;GcSummary, CorpusError&gt;&gt;;</pre>
+              <p>Implement scan → plan → meta delete → rescan → blob delete exactly as B1 / AD-8…AD-12 describe:</p>
+              <ul>
+                <li>Validate the numeric opts → <code>invalid_config</code>.</li>
+                <li>Missing <code>list_stores</code> → <code>invalid_config</code>.</li>
+                <li>Check the tracker after every listing phase.</li>
+                <li>A blob is a candidate only if a deleted version referenced it. <code>bytes_freed</code> sums <code>size_bytes</code> per distinct deleted <code>data_key</code>.</li>
+                <li>In <code>dry_run</code>, blob counts come from the plan-time refcount.</li>
+                <li>Use <code>pipe()</code> chains, with Results throughout.</li>
+                <li>Module doc covers the race/crash model with an <code>@example</code>.</li>
+                <li>Reword the <code>backend/cloudflare.ts:~159</code> comment.</li>
+              </ul>
+            </section>
+            <section data-kind="acceptance">
+              <h4>Acceptance</h4>
+              <pre>bun run typecheck
+bun run lint</pre>
+              <p>Expected: clean, with no new lint override. The coder shows by line reference that no <code>data.delete</code> runs before both the metadata-delete step and the rescan have completed without a tracked error.</p>
+            </section>
+          </article>
+
+          <article class="task" id="task-2-2">
+            <header><h3>Task 2.2: put dedup self-heal</h3><span class="badge todo">todo</span></header>
+            <dl class="meta">
+              <dt>Files</dt>
+              <dd><code>corpus.ts</code>, <code>tests/integration/put-dedup-heal.test.ts</code> (new)</dd>
+              <dt>Dependencies</dt>
+              <dd>none (only if Q11 is approved)</dd>
+            </dl>
+            <section data-kind="scope">
+              <h4>Scope</h4>
+              <p>In <code>do_put</code> and the tx put path: on a dedup hit, <code>await backend.data.exists(existing.data_key)</code>. If it's false, <code>data.put(existing.data_key, bytes)</code> before writing metadata (the tx path buffers it as a <code>data_put</code> op). <code>deduplicated</code> stays true (no new blob <em>key</em>), and the <code>data_put</code> event is unchanged.</p>
+              <p>Test: a version whose blob was deleted out from under it is healed by the next put of the same content, on memory + file + cloudflare-fake.</p>
+            </section>
+            <section data-kind="acceptance">
+              <h4>Acceptance</h4>
+              <pre>bun test tests/integration/put-dedup-heal.test.ts tests/integration/put-if-changed.test.ts tests/integration/backend-contract.test.ts</pre>
+              <p>Expected: all pass, with no change to <code>if_changed</code> no-op behaviour (no <code>exists</code> call on that path).</p>
+            </section>
+          </article>
+
+          <article class="task" id="task-2-3">
+            <header><h3>Task 2.3: gc contract tests, laws, mutation manifest</h3><span class="badge todo">todo</span></header>
+            <dl class="meta">
+              <dt>Files</dt>
+              <dd><code>tests/integration/gc.test.ts</code> (new), <code>tests/property/gc-laws.test.ts</code> (new), <code>tests/mutations/gc.ts</code> (new), <code>tests/mutations/guards.ts</code></dd>
+              <dt>Dependencies</dt>
+              <dd>Tasks 2.1, 2.2</dd>
+            </dl>
+            <section data-kind="scope">
+              <h4>Scope</h4>
+              <p>Integration, over memory / file / cloudflare-fake / remote-fake / layered (with <code>batch: false</code>), each built with <code>with_error_tracking</code>:</p>
+              <ul>
+                <li>keep-N per entity, with the unkeyed group separate.</li>
+                <li><code>keep_newer_than</code>.</li>
+                <li>The <code>protect</code> hook, including a throw → <code>storage_error</code> <code>gc.protect</code> with nothing deleted.</li>
+                <li>Cross-store parent protection, transitive.</li>
+                <li><code>version_set_store</code> promote chain survives <code>keep_latest: 1</code> via parents.</li>
+                <li>A shared <code>data_key</code> across stores (custom <code>data_key_fn</code>) isn't deleted while referenced.</li>
+                <li>Observations protect (<code>source</code> + <code>derived_from</code>) vs cascade (<code>source</code> rows deleted, <code>derived_from</code> still protects).</li>
+                <li>A silent listing failure (a fake that emits an <code>error</code> event and ends early) → abort with zero deletes.</li>
+                <li>A reference added between scan and rescan (a wrapping backend that injects a dedup put on the first <code>meta_delete</code> commit) → blob kept.</li>
+                <li>A crash simulation (<code>data.delete</code> fails) → no dangling metadata, and a re-run is a no-op for metadata.</li>
+                <li><code>dry_run</code> writes nothing.</li>
+                <li>Missing <code>list_stores</code> → <code>invalid_config</code>.</li>
+                <li><code>keep_latest: 0</code> → <code>invalid_config</code>.</li>
+              </ul>
+              <p>Laws (plain <code>fc.*</code> histories, <code>endOnFailure: true</code>):</p>
+              <ul>
+                <li>Idempotent: the second run deletes 0.</li>
+                <li>Safety: every policy-kept, protected, observation-referenced, or parent-of-survivor version survives, and no group is empty.</li>
+                <li>No dangling: every surviving meta's <code>data_key</code> exists.</li>
+                <li>Dry-run parity: the dry summary equals the real summary.</li>
+                <li>Backend equivalence: summaries and surviving version sets are equal across providers.</li>
+              </ul>
+              <p>Mutation manifest and <code>guards.ts</code> entries: drop the parent fixpoint, skip the rescan, skip the tracker check, delete a blob before its metadata, an off-by-one in <code>keep_latest</code>, merge the unkeyed group with keyed, and cascade deleting <code>derived_from</code>-referenced versions.</p>
+            </section>
+            <section data-kind="acceptance">
+              <h4>Acceptance</h4>
+              <pre>bun test tests/integration/gc.test.ts tests/property/gc-laws.test.ts
+bun run mutate tests/mutations/gc.ts</pre>
+              <p>Expected: all pass. Every gc safety mutant is KILLED. <code>gc.ts</code> is at or above 80% lines and functions under <code>--coverage</code>.</p>
+            </section>
+          </article>
+
+          <article class="task" id="task-2-4">
+            <header><h3>Task 2.4: gc docs, README, AGENTS.md, version bump</h3><span class="badge todo">todo</span></header>
+            <dl class="meta">
+              <dt>Files</dt>
+              <dd><code>docs/src/content/docs/api/gc.mdx</code> (new), <code>docs/src/content/docs/guides/entities.mdx</code>, <code>docs/astro.config.mjs</code>, <code>README.md</code>, <code>AGENTS.md</code>, <code>package.json</code></dd>
+              <dt>Dependencies</dt>
+              <dd>Task 2.1 (API frozen by this plan)</dd>
+            </dl>
+            <section data-kind="scope">
+              <h4>Scope</h4>
+              <p><code>api/gc.mdx</code>: options and summary, the safety model (tracker, explicit stores, ordering, crash leak, the residual race and the "pause writers" advice, self-heal), the layered <code>batch: false</code> note, Workers subrequest guidance, and running from a laptop via <code>/remote</code>. Add a retention section to <code>entities.mdx</code> and a sidebar entry.</p>
+              <p>README: add the feature bullets and reword the orphan-gc todo to "orphan sweep (DataClient listing + grace)".</p>
+              <p>AGENTS.md: the Gotchas below, plus <code>gc.ts</code> / <code>entity-group.ts</code> in the Layout section.</p>
+              <p><code>package.json</code>: <code>0.12.0</code>.</p>
+            </section>
+            <section data-kind="acceptance">
+              <h4>Acceptance</h4>
+              <pre>bun run docs:check
+bun run docs:build
+bun run health</pre>
+              <p>Expected: docs exit 0, and <code>health</code> reports no AGENTS.md layout drift for the new files.</p>
+            </section>
+          </article>
+
+          <section data-kind="verification">
+            <h4>Phase verification</h4>
+            <pre>bun run gate
+bun run mutate tests/mutations/guards.ts
+bun run test:zod3</pre>
+            <p>Expected: all exit 0 with 0 guard regressions. Then the reviewer opens ONE PR (title e.g. "feat: filtered apply and version gc", body "Closes #72, closes #73") and ships it.</p>
+          </section>
+
+          <section data-kind="adversary">
+            <h4>Adversary checklist (whole phase)</h4>
+            <div class="adversary">
+              <ul>
+                <li>There's no code path where <code>data.delete</code> runs for a key that the <em>rescan</em> found referenced, or after any tracked listing error.</li>
+                <li>gc never selects a store not in <code>opts.stores</code>, yet scans <em>all</em> stores for references (parents and <code>data_key</code>s).</li>
+                <li>Parent protection counts survivors from non-selected stores and is transitive within selected stores.</li>
+                <li>Cascade deletes an observation and its version's metadata in the same <code>apply_batch</code> chunk. On the sequential path the observation is deleted first.</li>
+                <li><code>dry_run</code> makes zero mutating calls (verified by a recording backend wrapper, not just by counts).</li>
+                <li>Error messages never echo blob bytes or config. The <code>protect</code>/<code>filter</code> throw is in the cause only.</li>
+                <li>The self-heal re-upload writes to the <em>existing</em> <code>data_key</code>, never a fresh one, and never runs on the <code>if_changed</code> no-op path.</li>
+              </ul>
+            </div>
+          </section>
+
+          <section data-kind="proof">
+            <h4>Proof</h4>
+            <div class="empty-proof">To be filled by the reviewer at unit close: commit SHA(s), gate output excerpt, PR number.</div>
+          </section>
+        </section>
+      </section>
+
+      <section id="breaking">
+        <h2>Breaking changes</h2>
+        <p>None intended. All additions are optional fields, a new optional event field, new exports, or new modules. Two behavioural notes go in the release notes:</p>
+        <ul>
+          <li>With the self-heal (Q11), a deduplicating <code>put</code> now performs one extra <code>data.exists</code> call. That's observable in event and request counts, not in results.</li>
+          <li><code>StoreApplyStats</code> gains optional <code>versions_filtered</code>. Consumers constructing that type literally are unaffected under <code>exactOptionalPropertyTypes</code>.</li>
+        </ul>
+        <h3>Release note sketch — 0.12.0</h3>
+        <pre>### Added
+- copy(), apply_bundle() and drain() accept `filter(candidate, existing, { source, dest })` to skip
+  candidate versions before any blob transfer. `existing` is the destination's latest version for
+  the candidate's entity (advancing through the run). `skip_unchanged` ships as a built-in filter.
+  Filtered versions are reported as `versions_filtered` (present only when a filter is set) and
+  `version_skipped` events with `reason: "filtered"`. (#72)
+- gc(backend, { stores, tracker, keep_latest, keep_newer_than, protect, observations, dry_run }):
+  keeps the newest N versions per entity, protects parent-linked, observation-referenced and
+  hook-protected versions, deletes metadata before blobs, and frees blobs only when a rescan proves
+  them unreferenced. (#73)
+
+### Changed
+- A deduplicating put re-uploads its bytes if the shared blob is missing (self-heal).
+
+### Notes
+- gc requires a `with_error_tracking()` tracker so a failed listing can never under-count references.
+- Pause writers to the stores being collected, or accept a one-round-trip race window per
+  deduplicating put (healed by the next put of the same content).
+- A crash mid-gc can leak blobs (never dangling metadata); an orphan sweep is planned.</pre>
+      </section>
+
+      <section id="out-of-scope">
+        <h2>Out of scope</h2>
+        <ul>
+          <li>Orphan blob sweep (B3): optional <code>DataClient.list</code> with timestamps plus a grace period. It recovers gc crash leaks, aborted-tx R2 orphans and interrupted copies. This is the README todo.</li>
+          <li><code>corpus gc</code> CLI command (dry-run first). The CLI stays read-only + <code>clone</code> in this release.</li>
+          <li>R2/S3 multi-object delete batching for blob deletes.</li>
+          <li>A <code>data_delete</code> <code>BatchOp</code>. Not needed: blob deletes are idempotent and run after metadata.</li>
+          <li>Parsing version-set manifest <code>*_ref</code> strings for automatic protection. The format is consumer-defined, so use <code>protect</code>.</li>
+          <li>Layered backend fan-out of batched deletes to cache layers, and invalidation of read-only cache layers.</li>
+          <li>A filter on <code>build_bundle</code> (producer side). Producers already control <code>fill</code>.</li>
+        </ul>
+      </section>
+
+      <section id="agents-md-updates">
+        <h2>AGENTS.md updates</h2>
+        <ul>
+          <li>Layout: <code>entity-group.ts</code> (shared "key" = <code>entity_key</code> or an unkeyed sentinel, plus latest-by-listing-order) and <code>gc.ts</code> (Workers-safe, main barrel).</li>
+          <li>Gotcha: the copy <code>filter</code> sees candidates oldest-first, sequentially, after the presence check and before any blob transfer. <code>existing</code> advances to accepted candidates. Output keys (<code>versions_filtered</code>, <code>observations.filtered</code>, <code>reason</code>) exist only when a filter is set, so <code>clone --json</code> stays stable. Filter throw → <code>storage_error</code> <code>copy.filter</code> (drain retries).</li>
+          <li>Gotcha: gc safety invariants are metadata-before-blob, a rescan before blob delete, a required tracker (silent listing failure = under-count = data loss), and an explicit store list. The reference scan spans ALL stores. Never "optimise" the rescan away or narrow the scan to the selected stores. Custom <code>data_key_fn</code> and <code>copy()</code> can share keys across stores.</li>
+          <li>Gotcha: there's a residual gc race with a concurrent deduplicating put. The put self-heal (<code>data.exists</code> on dedup hit) is what keeps the race from becoming permanent, so don't remove it as "redundant".</li>
+          <li>Gotcha: replaying an old bundle or re-running <code>copy()</code> after gc resurrects deleted versions unless a filter rejects them.</li>
+          <li>Plans: add <code>filter-and-gc.html</code> to the plan list with its status.</li>
+        </ul>
+      </section>
+
+      <section id="open-questions">
+        <h2>Open questions</h2>
+        <p>Each has a recommended answer, so "go with recommendations" is a complete reply.</p>
+        <ol>
+          <li><strong>Filter signature and async.</strong> <code>(candidate, existing, { source, dest }) =&gt; boolean | Promise&lt;boolean&gt;</code>, async allowed, evaluated sequentially per store? <em>Rec: yes.</em> Async is required for payload comparison, and <code>ctx.source</code> is the only way a <code>drain</code> filter can read the candidate. (Issue Q1.)</li>
+          <li><strong>Second argument.</strong> Latest dest version in the candidate's entity group, advancing within the run, rather than the full dest listing for the key? <em>Rec: yes.</em> Full history stays reachable via <code>ctx.dest.metadata.list(store, { entity_key })</code>. (Issue Q2.)</li>
+          <li><strong>Unkeyed grouping.</strong> Unkeyed versions form their own per-store group, never mixed with keyed ones, for both the filter and gc? <em>Rec: yes.</em> Alternative: mirror <code>put(if_changed)</code>'s store-wide latest for unkeyed candidates.</li>
+          <li><strong>Counters.</strong> A separate <code>versions_filtered</code> (not folded into <code>versions_skipped</code>), plus <code>version_skipped</code> with <code>reason: "filtered"</code> rather than a new event variant, present only when a filter is set? <em>Rec: yes.</em></li>
+          <li><strong>Observations of filtered versions.</strong> Drop them and count them as <code>observations.filtered</code>? <em>Rec: yes.</em> Alternative: abort the store.</li>
+          <li><strong>Filter/protect throw.</strong> Map to <code>storage_error</code> so drain retries, rather than rejecting the bundle or requiring a Result-returning callback? <em>Rec: yes.</em> Filtered blobs remain digest-verified at <code>open_bundle</code>. (Issue Q3: yes.)</li>
+          <li><strong>Ship <code>skip_unchanged</code></strong> as a built-in filter? <em>Rec: yes.</em></li>
+          <li><strong>gc requires explicit non-empty <code>stores</code></strong> (no implicit all-stores gc, which protects version-set and template stores by omission)? <em>Rec: yes.</em></li>
+          <li><strong>gc requires <code>tracker</code></strong> from <code>with_error_tracking()</code> (typed as required)? <em>Rec: yes.</em> This is the only defence against silent listing truncation causing live-blob deletion.</li>
+          <li><strong>Observations policy.</strong> Default <code>"protect"</code> (any <code>source</code>/<code>derived_from</code> pointer keeps the version) plus opt-in <code>"cascade"</code> (delete <code>source</code>-pointing rows; <code>derived_from</code> still protects)? <em>Rec: yes, ship both.</em> Alternative: protect only, with cascade deferred.</li>
+          <li><strong>Writer race.</strong> Document "pause writers or accept a one-round-trip window" and add the put dedup self-heal (one <code>data.exists</code> per dedup-hit put)? <em>Rec: yes to both.</em> Without the self-heal a raced version stays broken forever. Alternative: require quiescence with no code change.</li>
+          <li><strong>Crash leak.</strong> Accept that a crash between the metadata and blob steps leaks that run's freed blobs until the orphan sweep (B3) ships? <em>Rec: yes, defer B3.</em></li>
+          <li><strong>gc batching.</strong> Default <code>batch: true</code>, <code>batch_size: 1000</code>, with <code>batch: false</code> documented for layered backends? <em>Rec: yes.</em></li>
+          <li><strong>CLI.</strong> Library-only gc in 0.12.0, with <code>corpus gc --dry-run</code> as a follow-up? <em>Rec: yes.</em></li>
+          <li><strong>PR shape.</strong> One PR closing both issues, released as non-breaking minor 0.12.0? <em>Rec: yes.</em> Alternative: if the consumer is blocked, release phase 1 alone as 0.12.0 and gc as 0.13.0.</li>
+          <li><strong><code>keep_latest</code> floor.</strong> Minimum 1 enforced at runtime (<code>invalid_config</code>), so retention never empties a group? <em>Rec: yes.</em></li>
+        </ol>
+      </section>
+    </main>
+  </body>
+</html>
