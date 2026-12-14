@@ -1,4 +1,4 @@
-# @f0rbit/corpus v0.11.0
+# @f0rbit/corpus v0.12.0
 
 > A functional snapshotting library for TypeScript with versioned data storage, lineage tracking, and multiple backend support
 
@@ -39,6 +39,7 @@ Full docs for LLM consumption: https://f0rbit.github.io/corpus/llms-full.txt
 - [Pointer Utilities](https://f0rbit.github.io/corpus/api/core/pointers/): Utility functions for creating, comparing, and resolving SnapshotPointers
 - [Core Types](https://f0rbit.github.io/corpus/api/core/types/): Type definitions for Corpus, Store, Result, and errors
 - [Extending Backends](https://f0rbit.github.io/corpus/api/extending-backends/): Implement, wrap, and test custom storage backends against the public Backend type.
+- [Gc](https://f0rbit.github.io/corpus/api/gc/): gc() — metadata-driven version garbage collection with retention, protection, and refcounted blob deletion.
 - [Drizzle Schema](https://f0rbit.github.io/corpus/api/schema/): Database schema exports for direct Drizzle ORM access to corpus tables
 - [Streaming](https://f0rbit.github.io/corpus/api/streaming/): Stream-based reads and writes for large payloads via SnapshotHandle, get_handle, and put_stream.
 - [Utility Functions](https://f0rbit.github.io/corpus/api/utilities/): Extended utilities for Result types, concurrency control, hashing, and versioning in Corpus.
@@ -125,6 +126,10 @@ Every public export, grouped by the source module that defines it.
 ### listing.ts
 - Values: `with_error_tracking`, `collect_listing`
 - Types: `ErrorTracker`
+
+### gc.ts
+- Values: `gc`
+- Types: `GcOpts`, `GcObservationPolicy`, `GcProgressEvent`, `GcStoreStats`, `GcSummary`
 
 ### cli/config-schema.ts
 - Values: `define_config`

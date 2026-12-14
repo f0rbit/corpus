@@ -1,0 +1,24 @@
+# Changelog
+
+## 0.12.0
+
+Closes #72, #73.
+
+### Added
+
+- `copy()`, `apply_bundle()` and `drain()` accept `filter(candidate, existing, { source, dest })` to skip candidate versions before any blob transfer. `existing` is the destination's latest version for the candidate's entity (advancing through the run). `skip_unchanged` ships as a built-in filter. Filtered versions are reported as `versions_filtered` (present only when a filter is set) and `version_skipped` events with `reason: "filtered"`. (#72)
+- `gc(backend, { stores, tracker, keep_latest, keep_newer_than, protect, observations, dry_run, batch, batch_size, concurrency, on_progress })`: keeps the newest N versions per entity, protects parent-linked, observation-referenced and hook-protected versions, deletes metadata before blobs, and frees blobs only when a rescan proves them unreferenced. (#73)
+
+### Changed
+
+- A deduplicating put re-uploads its bytes if the shared blob is missing (self-heal).
+- A transaction aborted after applying ops on the sequential fallback no longer compensates away a data key the dedup self-heal re-uploaded (it may be shared with already-committed metadata).
+
+### Notes
+
+- Non-breaking: new output keys (`versions_filtered`, `observations.filtered`, `observations_deleted`, `reason: "filtered"`) exist only when the corresponding option is set; without them, output is byte-identical to previous versions. No D1 migration is required for 0.12.0.
+- `gc({ dry_run: true })` reports exact version counts; blob counts are plan-time, an upper bound on what a real run frees (the real run rechecks references after the metadata deletes).
+- `gc` requires a `with_error_tracking()` tracker wired into the backend's `on_event`, so a failed listing can never under-count references.
+- Pause writers to the stores being collected, or accept a one-round-trip race window per deduplicating put (healed by the next put of the same content).
+- A crash mid-gc can leak blobs (never dangling metadata); an orphan blob sweep (DataClient listing + grace period) is planned.
+- `gc` is library-only in this release; a `corpus gc` CLI command is a follow-up.

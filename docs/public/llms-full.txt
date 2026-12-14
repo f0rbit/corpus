@@ -1,10 +1,10 @@
-# @f0rbit/corpus v0.11.0 - Full Documentation
+# @f0rbit/corpus v0.12.0 - Full Documentation
 
 > A functional snapshotting library for TypeScript with versioned data storage, lineage tracking, and multiple backend support
 
 This document contains the compact reference, every documentation page, and the full public source code for LLM consumption.
 
-# @f0rbit/corpus v0.11.0
+# @f0rbit/corpus v0.12.0
 
 > A functional snapshotting library for TypeScript with versioned data storage, lineage tracking, and multiple backend support
 
@@ -45,6 +45,7 @@ Full docs for LLM consumption: https://f0rbit.github.io/corpus/llms-full.txt
 - [Pointer Utilities](https://f0rbit.github.io/corpus/api/core/pointers/): Utility functions for creating, comparing, and resolving SnapshotPointers
 - [Core Types](https://f0rbit.github.io/corpus/api/core/types/): Type definitions for Corpus, Store, Result, and errors
 - [Extending Backends](https://f0rbit.github.io/corpus/api/extending-backends/): Implement, wrap, and test custom storage backends against the public Backend type.
+- [Gc](https://f0rbit.github.io/corpus/api/gc/): gc() — metadata-driven version garbage collection with retention, protection, and refcounted blob deletion.
 - [Drizzle Schema](https://f0rbit.github.io/corpus/api/schema/): Database schema exports for direct Drizzle ORM access to corpus tables
 - [Streaming](https://f0rbit.github.io/corpus/api/streaming/): Stream-based reads and writes for large payloads via SnapshotHandle, get_handle, and put_stream.
 - [Utility Functions](https://f0rbit.github.io/corpus/api/utilities/): Extended utilities for Result types, concurrency control, hashing, and versioning in Corpus.
@@ -131,6 +132,10 @@ Every public export, grouped by the source module that defines it.
 ### listing.ts
 - Values: `with_error_tracking`, `collect_listing`
 - Types: `ErrorTracker`
+
+### gc.ts
+- Values: `gc`
+- Types: `GcOpts`, `GcObservationPolicy`, `GcProgressEvent`, `GcStoreStats`, `GcSummary`
 
 ### cli/config-schema.ts
 - Values: `define_config`
@@ -3849,6 +3854,144 @@ Grow the command pool to match your backend's surface: `list` with `tags`/`entit
 
 ---
 
+### Gc (api/gc.mdx)
+
+> gc() — metadata-driven version garbage collection with retention, protection, and refcounted blob deletion.
+
+`gc(backend, opts)` deletes old version metadata for the explicitly selected `opts.stores` — keeping the newest `keep_latest` versions per **entity group**, everything newer than `keep_newer_than`, and every version that protection keeps — then frees each deleted version's data blob, but only after a second full scan proves no surviving snapshot anywhere on the backend still references it. Metadata always commits **before** blobs, so a crash leaks unreferenced blobs and never leaves dangling metadata.
+
+The module is Workers-safe (no Node built-ins) and works on every built-in backend.
+
+```typescript
+import { gc, with_error_tracking } from "@f0rbit/corpus";
+import { create_file_backend } from "@f0rbit/corpus/file";
+
+const { on_event, tracker } = with_error_tracking();
+const backend = create_file_backend({ base_path: "./data", on_event });
+
+const result = await gc(backend, {
+  stores: ["hansard"],
+  tracker,
+  keep_latest: 3,
+  keep_newer_than: new Date(Date.now() - 7 * 24 * 3600 * 1000),
+  on_progress: (event) => {
+    if (event.type === "store_committed") console.log(`committed ${event.store_id}`);
+  },
+});
+
+if (result.ok) {
+  console.log(`freed ${result.value.bytes_freed} bytes across ${result.value.stores.length} stores`);
+}
+```
+
+The run is idempotent: re-running `gc()` with the same options deletes nothing further (metadata presence already resolved the first run).
+
+## Safety model
+
+Getting deletion wrong is the only way corpus can lose data, so gc is built around four mechanisms, in the order the run applies them:
+
+1. **A required `tracker`.** Listing surfaces end *silently* on failure (the signature has no error channel), and a truncated scan under-counts references — under-counting means deleting live blobs. Every listing gc performs goes through `collect_listing(opts.tracker, …)`, and any tracked error **aborts the run before the next destructive step**. The `tracker` must be the one from `with_error_tracking()` wired into the backend's `on_event` — that pairing cannot be verified at runtime, so it is typed as required and documented loudly here. Without store enumeration (`metadata.list_stores`), the global reference scan is impossible and gc returns `invalid_config`.
+2. **Explicit, non-empty `stores`.** There is no implicit all-store gc: retention only ever selects stores you named (so `version-set` and `pipeline-template` stores are protected by omission), while the reference scan still spans **every** store on the backend.
+3. **Metadata before blobs.** Version metadata — plus, under `observations: "cascade"`, each deleted version's observation rows, committed in the **same** `apply_batch` chunk as their version's `meta_delete` (on the sequential path the observation is deleted *before* its version's metadata) — is committed first. A crash therefore leaks unreferenced blobs, never dangles metadata. Recovering leaked blobs is the deferred orphan sweep.
+4. **Rescan before blob delete.** After the metadata commits, **all** stores are re-listed (through the same tracker) and only blob keys the rescan proves unreferenced are deleted. This closes the "reference added during gc" window for every writer whose metadata landed before the rescan. A `not_found` during blob delete is an already-deleted blob (built-in data deletes are idempotent); any other failure is returned — after the metadata is already gone, i.e. a leak, not a dangle.
+
+### The residual race, and the self-heal
+
+A deduplicating `put` whose `find_by_hash` found a version gc is deleting, and whose metadata lands **after gc's rescan but before the blob delete**, ends up pointing at a deleted blob. The window is one metadata round trip per deduplicating put.
+
+Two mitigations ship together:
+
+- **Pause writers to the selected stores** for the duration of the run, or accept the window.
+- `corpus.put`'s **dedup self-heal** repairs it on the next put of the same content: a dedup hit probes `data.exists` on the shared key and re-uploads the bytes when they are missing. The raced version stays broken until then, but the same content written again heals itself.
+
+## Retention and protection
+
+Versions survive when **any** of these holds; whatever survives deletion is the complement:
+
+| Keep rule | Applies to | Detail |
+| --- | --- | --- |
+| Retention | selected stores | First `keep_latest` versions per entity group (one `entity_key`, or the store's single unkeyed group — keyed and unkeyed never mix) in the backend's newest-first listing order, plus every version with `created_at >= keep_newer_than`. Keep rules **union**. `keep_latest` is an integer >= 1 (default 1); a lower value is `invalid_config`, so retention never empties a group. |
+| Non-selected store | every store | Every version of every store NOT named in `opts.stores` survives — but it still counts as a reference in the rescan. |
+| Observations | whole backend | See [Observation policy](#observation-policy). |
+| `protect` hook | selected stores | See [The protect hook](#the-protect-hook). |
+| Parents | whole backend, transitive | A version named in the `parents` of **any** surviving version — any store — survives too, computed transitively to a fixpoint. This is what keeps a `version-set` promote chain intact under `keep_latest: 1`. |
+
+Blob candidates are the `data_key`s of deleted versions, attributed (for per-store stats) to the **first** store in `opts.stores` order whose deleted version referenced the key — a shared key is counted once, there.
+
+### Observation policy
+
+`observations` selects how observation rows interact with deletion:
+
+- **`"protect"` (default)** — any version an observation's `source` **or** `derived_from` points at survives. Provenance is never silently cut.
+- **`"cascade"`** — additionally deletes the observation rows whose `source` is a deleted version. Their `derived_from` pointers **still protect** the named versions, and the summary gains `observations_deleted`.
+
+### The protect hook
+
+`opts.protect(meta)` is an extra keep hook, **consulted only for deletion candidates** — retention-kept versions never reach it. Return `true` to keep the version. A throw or rejection aborts the whole run with `storage_error` (`operation: "gc.protect"`, cause = the thrown value) — **nothing has been deleted yet**.
+
+For consumer-defined protection that the library cannot see (e.g. version-set manifest `*_ref` strings are consumer-defined, so they are never parsed automatically), name the versions in `protect`.
+
+## `GcOpts`
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `stores` | `readonly [string, ...string[]]` | **Required.** Store ids whose version metadata may be deleted. Non-empty; duplicates are collapsed keeping order. There is no all-store shorthand. |
+| `tracker` | `ErrorTracker` | **Required.** The `with_error_tracking()` tracker wired into the backend's `on_event` — see [Safety model](#safety-model). |
+| `keep_latest?` | `number` | Newest versions to keep per entity group. Integer >= 1. Default 1. |
+| `keep_newer_than?` | `Date` | Additionally keep every version with `created_at >= keep_newer_than` (inclusive). |
+| `protect?` | `(meta: SnapshotMeta) => boolean \| Promise<boolean>` | Extra keep hook for deletion candidates — see [The protect hook](#the-protect-hook). |
+| `observations?` | `"protect" \| "cascade"` | Observation policy. Default `"protect"` — see [Observation policy](#observation-policy). |
+| `dry_run?` | `boolean` | Plan only: no metadata, observation, or data call is made, and neither `store_committed` nor `blobs_deleted` events fire. Version counts are exact; blob counts are plan-time, an upper bound on what a real run frees (the real run rechecks references after the metadata deletes and keeps any blob a survivor still references). Default `false`. |
+| `batch?` | `boolean` | Use `apply_batch` when the backend has it. Default `true`. |
+| `batch_size?` | `number` | Versions per `apply_batch` chunk. Integer >= 1. Default 1000 (`meta_delete` binds two parameters, far under D1's per-statement limits, and the file backend rewrites `_meta.json` once per chunk). |
+| `concurrency?` | `number` | Concurrent blob deletes. Integer >= 1. Default 4. |
+| `on_progress?` | `(event: GcProgressEvent) => void` | The only progress channel — see [Progress events](#progress-events). |
+
+## Progress events
+
+`GcProgressEvent`:
+
+- `{ type: "store_planned", store_id, versions_deleted, versions_kept }` — one per selected store, after planning (fires in `dry_run` too).
+- `{ type: "store_committed", store_id, versions_deleted }` — after that store's metadata commits. **Never fires in `dry_run`.**
+- `{ type: "blobs_deleted", blobs_deleted, bytes_freed }` — after the rescan and the blob deletes. **Never fires in `dry_run`.**
+
+## `GcSummary`
+
+```typescript
+type GcSummary = {
+  stores: string[];
+  dry_run: boolean;
+  versions_deleted: number;
+  versions_kept: number;
+  blobs_deleted: number;
+  bytes_freed: number;
+  per_store: Record<string, GcStoreStats>;
+  observations_deleted?: number;
+};
+```
+
+`GcStoreStats` is `{ versions_deleted, versions_kept, blobs_deleted, bytes_freed }`. `observations_deleted` is present **only when** `observations` is `"cascade"` (absent, not `undefined`, otherwise). In `dry_run`, `blobs_deleted` / `bytes_freed` are plan-time counts (an upper bound; a dry summary is not guaranteed to equal the real run's blob counts); in a real run they are rescan-verified.
+
+## Batching
+
+`batch` defaults to `true` when the backend has `apply_batch`; metadata deletes commit in `batch_size` chunks per store, each chunk carrying a version's `meta_delete` **and** its cascaded `observation_delete` ops together so the pair is atomic. On the sequential path (no `apply_batch` — the remote backend) the observation is deleted before its version's metadata, and the run is re-runnable.
+
+- **Layered backends:** batched deletes reach only the bottom write layer (cache layers are never updated by any delete path). Pass `batch: false` to fan `metadata.delete` out per version.
+- A failed metadata commit stops the run **before** the rescan — blobs are never touched after a failed metadata commit.
+
+## Workers
+
+A large gc run enumerates every store twice and deletes one blob per object — an easy way to blow a Worker's subrequest limit. Two options:
+
+- **Run gc from a laptop** against the same D1 + R2 deployment via the `@f0rbit/corpus/remote` entry point (the same backend the CLI's `clone remote` uses — see [CLI → Configuration](/corpus/cli/configuration/)) — no Worker involved.
+- **Chunk `opts.stores`** across scheduled jobs so each invocation stays under the limit.
+
+## After gc: re-ships resurrect
+
+`copy()` and `apply_bundle` treat "version id absent at dest" as "missing" — so replaying an old bundle (or re-running a `copy()` from a replica) **resurrects** versions gc deleted, unless a filter rejects them. See [Bundles → Stopping re-ships](/corpus/guides/bundles/#stopping-re-ships) for the newer-than filter recipe.
+
+---
+
 ### Drizzle Schema (api/schema.mdx)
 
 > Database schema exports for direct Drizzle ORM access to corpus tables
@@ -7188,6 +7331,28 @@ for await (const obs of corpus.observations.query({ type: 'price', entity_key })
 ## Unkeyed data behaves as before
 
 Snapshots written without an `entity_key` have no key: `get_latest`, `list`, `if_changed` and `is_stale` use the whole store exactly as in 0.8.x. A keyed filter never matches an unkeyed snapshot. You can adopt entity keys per store, or even mid-history.
+
+## Retention
+
+An entity store fed by a recurring producer grows without bound. `gc()` keeps the newest `keep_latest` versions **per entity group** — one `entity_key`, or the store's single unkeyed group; keyed and unkeyed never mix — plus everything newer than `keep_newer_than`, and frees the blobs only after a second full scan proves nothing on the backend references them.
+
+```typescript
+import { gc, with_error_tracking } from '@f0rbit/corpus'
+
+const { on_event, tracker } = with_error_tracking()
+const backend = create_file_backend({ base_path: './data', on_event })
+
+const result = await gc(backend, {
+  stores: ['pages'],
+  tracker,
+  keep_latest: 3,
+  keep_newer_than: new Date(Date.now() - 7 * 24 * 3600 * 1000),
+})
+```
+
+On top of retention, a version survives when an observation references it (`source` — or `derived_from` under the default `protect` policy), when a custom `protect(meta)` hook returns `true`, or when it is named in the `parents` of any surviving version in any store (transitive). The reference scan spans **all** stores, so a parent in `pages_raw` keeps a version in `pages` alive.
+
+Before running gc against a live store, either pause writers to it or accept the one-round-trip race window per deduplicating put — a concurrent `put` racing the blob delete is healed automatically by the next put of the same content. Use `dry_run: true` first to see what would go. Full semantics, the crash/race model and the layered/Workers notes live in the [Gc reference](/corpus/api/gc/).
 
 ## Inspecting from the CLI
 
@@ -10538,9 +10703,10 @@ export function create_cloudflare_backend(config: CloudflareBackendConfig): Back
 	 *
 	 * On R2 failure we abort before touching D1 — no partial metadata. R2
 	 * objects already written remain as orphans. On D1 batch failure after
-	 * all R2 writes succeeded, the R2 objects are also orphans. A follow-up
-	 * `corpus.gc()` cleans them up by listing R2 objects not referenced by
-	 * any live `data_key` in D1 — out of scope here, tracked in README.
+	 * all R2 writes succeeded, the R2 objects are also orphans. A future
+	 * orphan sweep (a `DataClient.list` primitive plus a grace period —
+	 * README todo) cleans them up by listing R2 objects not referenced by
+	 * any live `data_key` in D1 — out of scope here.
 	 *
 	 * Statement builders (`meta_insert_stmt`, etc.) come from
 	 * `backend/drizzle-storage.ts` — the same ones `create_drizzle_snapshot_metadata`
@@ -17222,6 +17388,25 @@ export function create_store<T>(backend: Backend, definition: StoreDefinition<st
 				emit({ type: "error", error: data_result.error });
 				return data_result;
 			}
+		} else {
+			// Dedup self-heal (plan AD-9/AD-10): gc() deletes a blob after a
+			// metadata rescan, so a dedup hit can land on a key whose blob is
+			// already gone (or is about to be deleted under the AD-9 race).
+			// Without this check the dangling version is permanent — every
+			// later put of the same content dedups onto the missing key. The
+			// NEXT put of that content repairs it here by re-uploading the
+			// in-hand bytes under the same key. This must NOT be removed as
+			// redundant: it is the only repair path for the gc race. `exists`
+			// resolving false on a probe failure is acceptable — re-uploading
+			// content-addressed bytes is harmless and idempotent.
+			const blob_exists = await backend.data.exists(data_key);
+			if (!blob_exists) {
+				const heal_result = await backend.data.put(data_key, bytes);
+				if (!heal_result.ok) {
+					emit({ type: "error", error: heal_result.error });
+					return heal_result;
+				}
+			}
 		}
 
 		emit({ type: "data_put", store_id: id, version, size_bytes: bytes.length, deduplicated });
@@ -17553,6 +17738,8 @@ function build_corpus<Stores extends Record<string, Store<any>>>(
 		const tombstoned_meta = new Set<string>(); // key: `${store_id}:${version}` deleted in-tx
 		const commits: SnapshotMeta[] = [];
 		const observations: Observation[] = [];
+		// data keys re-uploaded by the dedup self-heal: shared with committed metadata, so never compensated away
+		const healed_keys = new Set<string>();
 
 		function find_buffered_by_hash(store_id: string, content_hash: string): SnapshotMeta | undefined {
 			const prefix = `${store_id}:`;
@@ -17616,9 +17803,13 @@ function build_corpus<Stores extends Record<string, Store<any>>>(
 
 				// dedup against buffer first, then live backend
 				let existing_data_key: string | undefined = find_buffered_by_hash(store.id, content_hash)?.data_key;
+				let live_dedup = false;
 				if (!existing_data_key) {
 					const live = await b.metadata.find_by_hash(store.id, content_hash);
-					if (live) existing_data_key = live.data_key;
+					if (live) {
+						existing_data_key = live.data_key;
+						live_dedup = true;
+					}
 				}
 
 				const data_key =
@@ -17630,6 +17821,21 @@ function build_corpus<Stores extends Record<string, Store<any>>>(
 				if (!existing_data_key) {
 					ops.push({ type: "data_put", data_key, bytes });
 					buffered_data.set(data_key, bytes);
+				} else if (live_dedup) {
+					// Dedup self-heal (plan AD-9/AD-10), tx mirror of do_put's heal:
+					// a live dedup hit can point at a blob gc already deleted (the
+					// in-tx buffer is safe — it only holds keys this tx wrote or
+					// verified above). Buffer the re-upload as a normal data_put op
+					// so it commits atomically with the metadata. Must NOT be
+					// removed as redundant — it is the only repair path for the gc
+					// race. Probe failure resolving false is acceptable (harmless,
+					// idempotent re-upload of content-addressed bytes).
+					const blob_exists = await b.data.exists(data_key);
+					if (!blob_exists) {
+						ops.push({ type: "data_put", data_key, bytes });
+						buffered_data.set(data_key, bytes);
+						healed_keys.add(data_key);
+					}
 				}
 
 				const meta: SnapshotMeta = {
@@ -17755,7 +17961,9 @@ function build_corpus<Stores extends Record<string, Store<any>>>(
 		}
 
 		// commit phase
-		const commit_result = b.apply_batch ? await b.apply_batch(ops) : await sequential_apply_with_compensation(b, ops);
+		const commit_result = b.apply_batch
+			? await b.apply_batch(ops)
+			: await sequential_apply_with_compensation(b, ops, healed_keys);
 
 		in_transaction = false;
 		if (!commit_result.ok) {
@@ -17839,6 +18047,7 @@ function corpus_error_to_native(e: CorpusError): Error {
 async function sequential_apply_with_compensation(
 	backend: Backend,
 	ops: BatchOp[],
+	healed_keys: ReadonlySet<string>,
 ): Promise<Result<void, CorpusError>> {
 	const applied: BatchOp[] = [];
 
@@ -17860,7 +18069,7 @@ async function sequential_apply_with_compensation(
 				compensation_failed = true;
 				continue;
 			}
-			const undo = await compensate_op(backend, applied_op);
+			const undo = await compensate_op(backend, applied_op, healed_keys);
 			if (!undo.ok) {
 				compensation_failed = true;
 				compensation_cause = compensation_cause ?? corpus_error_to_native(undo.error);
@@ -17913,12 +18122,19 @@ async function apply_single_op(backend: Backend, op: BatchOp): Promise<Result<vo
 	}
 }
 
-async function compensate_op(backend: Backend, op: BatchOp): Promise<Result<void, CorpusError>> {
+async function compensate_op(
+	backend: Backend,
+	op: BatchOp,
+	healed_keys: ReadonlySet<string>,
+): Promise<Result<void, CorpusError>> {
 	switch (op.type) {
 		case "meta_put":
 			return backend.metadata.delete(op.meta.store_id, op.meta.version);
 		case "data_put":
-			// content-addressed and idempotent — best-effort delete; absence is fine
+			// content-addressed and idempotent — best-effort delete. A healed key is shared with
+			// committed metadata (a concurrent put may have deduped onto the re-uploaded blob), so
+			// it is never deleted: leaking an orphan blob is the safe direction.
+			if (healed_keys.has(op.data_key)) return ok(undefined);
 			return backend.data.delete(op.data_key);
 		case "observation_put": {
 			if (!backend.observations) return ok(undefined);
@@ -18013,6 +18229,759 @@ export { create_file_backend, recover, type FileBackendConfig } from "./backend/
 
 ---
 
+### gc.ts
+
+```typescript
+/**
+ * @module Gc
+ * @description Metadata-driven version garbage collection: keep the newest N
+ * versions per entity group, protect referenced versions, and free data blobs
+ * only when a full rescan proves them unreferenced.
+ *
+ * `gc(backend, opts)` deletes version metadata (and, with
+ * `observations: "cascade"`, the observation rows that point at those
+ * versions) for the explicitly selected `opts.stores`, then deletes each
+ * deleted version's data blob — but only after a SECOND full scan proves no
+ * surviving snapshot anywhere on the backend still references it.
+ *
+ * Safety model — the four mechanisms, in order:
+ *
+ * 1. **Required `tracker`.** Listing surfaces end SILENTLY on failure (the
+ *    signature has no error channel). A truncated scan under-counts
+ *    references, and under-counting means deleting live blobs. Every listing
+ *    goes through `collect_listing(opts.tracker, …)`; any tracked error
+ *    aborts before the next destructive step. The tracker MUST be the one
+ *    from `with_error_tracking()` wired into the backend's `on_event` —
+ *    that pairing cannot be verified at runtime, so it is typed as required
+ *    and documented loudly here.
+ * 2. **Explicit, non-empty `stores`.** There is no implicit all-store gc:
+ *    retention only ever selects stores you named (so `version-set` and
+ *    `pipeline-template` stores are protected by omission), while the
+ *    reference scan still spans EVERY store.
+ * 3. **Metadata before blobs.** Version metadata (plus cascaded observation
+ *    deletes, in the SAME `apply_batch` chunk as their version's
+ *    `meta_delete`; on the sequential path the observation is deleted
+ *    BEFORE its version's metadata) is committed first. A crash therefore
+ *    leaks unreferenced blobs — never dangling metadata, which is the safe
+ *    direction. Recovering leaked blobs is the deferred orphan sweep.
+ * 4. **Rescan before blob delete.** After the metadata commits, ALL stores
+ *    are re-listed (through the same tracker) and only blob keys the rescan
+ *    proves unreferenced are deleted under `concurrency` via
+ *    `parallel_map`. This closes the "reference added during gc" window
+ *    for every writer whose metadata landed before the rescan.
+ *
+ * Residual race (documented, self-healing): a deduplicating `put` whose
+ * `find_by_hash` found a version gc is deleting, and whose `metadata.put`
+ * lands after gc's rescan but before the blob delete, ends up pointing at a
+ * deleted blob. The window is one metadata round trip per deduplicating
+ * put. `corpus.put`'s dedup self-heal (`data.exists` on the dedup hit,
+ * re-uploading missing bytes) makes the next put of the same content repair
+ * it — pause writers to the selected stores, or accept the window.
+ *
+ * Retention (`AD-11`): per selected store, versions are grouped by entity
+ * (`entity-group.ts` — one `entity_key`, or the store's single unkeyed
+ * group; keyed and unkeyed never mix). The first `keep_latest` versions per
+ * group in the backend's NEWEST-FIRST listing order survive, as does every
+ * version with `created_at >= keep_newer_than`; keep rules union. On top of
+ * retention, a version survives when: it lives in a store NOT named in
+ * `opts.stores`; an observation references it (`protect` policy: `source`
+ * AND `derived_from` pointers; `cascade` policy: `derived_from` only —
+ * provenance is never silently cut); `opts.protect(meta)` returns `true`
+ * (the hook is consulted only for deletion candidates; a throw or rejection
+ * aborts with `storage_error`, `operation: "gc.protect"`, nothing deleted);
+ * or it is named in `parents` of ANY surviving version on the backend,
+ * transitively to a fixpoint.
+ *
+ * Batching: `batch` defaults to `true` when the backend has `apply_batch`;
+ * metadata deletes then commit in chunks of `batch_size` (default 1000 —
+ * `meta_delete` binds two parameters, far under D1 limits, and the file
+ * backend rewrites `_meta.json` once per chunk). On a LAYERED backend,
+ * batched deletes reach only the bottom write layer (cache layers are never
+ * updated by any delete path); pass `batch: false` to fan `metadata.delete`
+ * out per version. Without `apply_batch` (the remote backend) deletes are
+ * sequential and the run is re-runnable.
+ *
+ * `dry_run` stops after planning: no metadata, observation, or blob call is
+ * made, and neither `store_committed` nor `blobs_deleted` events fire.
+ * Version counts are exact; blob counts are plan-time — an upper bound on
+ * what a real run frees, because the real run rechecks references after the
+ * metadata deletes and keeps a blob a survivor still references.
+ *
+ * Workers: large gc runs hit subrequest limits — run gc from a laptop via
+ * `@f0rbit/corpus/remote`, or chunk `opts.stores` across scheduled jobs.
+ *
+ * Workers-safe: this module imports only `./types.js`, `./result.js`,
+ * `./concurrency.js`, `./listing.js`, `./entity-group.js`, and
+ * `./backend/errors.js` (plus type-only imports that erase at runtime) — no
+ * Node built-ins, no backend implementations.
+ *
+ * @example
+ * ```ts
+ * const { on_event, tracker } = with_error_tracking()
+ * const backend = create_cloudflare_backend({ d1, r2, on_event })
+ *
+ * const result = await gc(backend, {
+ *   stores: ["hansard"],
+ *   tracker,
+ *   keep_latest: 3,
+ *   keep_newer_than: new Date(Date.now() - 7 * 24 * 3600 * 1000),
+ *   on_progress: (e) => {
+ *     if (e.type === "store_committed") console.log(`committed ${e.store_id}`)
+ *   },
+ * })
+ *
+ * if (result.ok) {
+ *   console.log(`freed ${result.value.bytes_freed} bytes`)
+ * }
+ * ```
+ */
+
+import type { Backend, BatchOp, CorpusError, Result, SnapshotMeta } from "./types.js";
+import { err, ok } from "./types.js";
+import { parallel_map } from "./concurrency.js";
+import { try_catch_async } from "./result.js";
+import { collect_listing, type ErrorTracker } from "./listing.js";
+import { entity_group } from "./entity-group.js";
+import { storage_error } from "./backend/errors.js";
+import type { Observation } from "./observations/types.js";
+
+/**
+ * Observation handling for gc. `"protect"` (default) keeps any version an
+ * observation's `source` OR `derived_from` points at. `"cascade"` also
+ * deletes observation rows whose `source` is a deleted version (their
+ * `derived_from` pointers still protect the named versions — provenance is
+ * never silently cut), and adds `observations_deleted` to the summary.
+ * @category Types
+ * @group Gc Types
+ */
+export type GcObservationPolicy = "protect" | "cascade";
+
+/**
+ * Per-store gc statistics. `blobs_deleted` / `bytes_freed` attribute each
+ * deleted blob to the FIRST store in `GcOpts.stores` order whose deleted
+ * version referenced its `data_key` (a shared key is counted once, there).
+ * @category Types
+ * @group Gc Types
+ */
+export type GcStoreStats = {
+	versions_deleted: number;
+	versions_kept: number;
+	blobs_deleted: number;
+	bytes_freed: number;
+};
+
+/**
+ * Result of a `gc()` run. `observations_deleted` is present ONLY when
+ * `GcOpts.observations` is `"cascade"`; absent (not `undefined`) otherwise.
+ * @category Types
+ * @group Gc Types
+ */
+export type GcSummary = GcStoreStats & {
+	stores: string[];
+	dry_run: boolean;
+	per_store: Record<string, GcStoreStats>;
+	/** Observation rows deleted (or, in `dry_run`, planned for deletion). Present ONLY with `observations: "cascade"`. */
+	observations_deleted?: number;
+};
+
+/**
+ * Progress events emitted during `gc()` via `GcOpts.on_progress`. This is
+ * the ONLY channel for observing progress — library code carries a full
+ * no-console ban. `store_committed` and `blobs_deleted` never fire in
+ * `dry_run`.
+ * @category Types
+ * @group Gc Types
+ */
+export type GcProgressEvent =
+	| { type: "store_planned"; store_id: string; versions_deleted: number; versions_kept: number }
+	| { type: "store_committed"; store_id: string; versions_deleted: number }
+	| { type: "blobs_deleted"; blobs_deleted: number; bytes_freed: number };
+
+/**
+ * Options for `gc()`.
+ *
+ * @category Types
+ * @group Gc Types
+ */
+export type GcOpts = {
+	/** Store ids whose version metadata may be deleted. Non-empty; duplicates are collapsed keeping order. */
+	stores: readonly [string, ...string[]];
+	/**
+	 * Error tracker from `with_error_tracking()` wired into the backend's
+	 * `on_event` (see the module doc). REQUIRED: a silently-truncated listing
+	 * under-counts references, and under-counting deletes live blobs.
+	 */
+	tracker: ErrorTracker;
+	/** Newest versions to keep per entity group. Integer >= 1. Default 1. */
+	keep_latest?: number;
+	/** Additionally keep every version with `created_at >= keep_newer_than`. */
+	keep_newer_than?: Date;
+	/** Extra keep hook, consulted only for deletion candidates. `true` keeps the version. */
+	protect?: (meta: SnapshotMeta) => boolean | Promise<boolean>;
+	/** Observation policy. Default `"protect"`. */
+	observations?: GcObservationPolicy;
+	/** Plan only — no metadata, observation, or data call is made. Default false. */
+	dry_run?: boolean;
+	/** Use `apply_batch` when the backend has it. Default true. */
+	batch?: boolean;
+	/** Versions per `apply_batch` chunk. Integer >= 1. Default 1000. */
+	batch_size?: number;
+	/** Concurrent blob deletes. Integer >= 1. Default 4. */
+	concurrency?: number;
+	on_progress?: (e: GcProgressEvent) => void;
+};
+
+type VersionKey = string;
+
+const version_id = (store_id: string, version: string): VersionKey => JSON.stringify([store_id, version]);
+
+const invalid_config = (message: string): CorpusError => ({ kind: "invalid_config", message });
+
+const noop_progress = (_event: GcProgressEvent): void => {};
+
+/** Everything `scan` collects: every store's newest-first listing, plus every observation row. */
+type Scan = {
+	/** Every store id the backend enumerates (not just the selected ones). */
+	store_ids: string[];
+	/** Newest-first listing per store, exactly as `metadata.list` yields it. */
+	metas_by_store: Map<string, SnapshotMeta[]>;
+	/** Every scanned snapshot by `${store_id}/${version}` identity. */
+	by_id: Map<VersionKey, SnapshotMeta>;
+	/** Every observation row on the backend; empty when it has no observations client. */
+	observations: Observation[];
+};
+
+/**
+ * The deletion plan: what gets deleted per selected store, which
+ * observation rows cascade away, and which data keys become delete
+ * candidates (with first-store attribution for `per_store` stats).
+ */
+type Plan = {
+	deleted_by_store: Map<string, SnapshotMeta[]>;
+	kept_by_store: Map<string, number>;
+	obs_delete_ids: string[];
+	obs_delete_by_version: Map<VersionKey, string[]>;
+	/** data_key → { bytes: summed size of the FIRST deleted version seen, store: attributed store }. */
+	blob_plan: Map<string, { bytes: number; store: string }>;
+};
+
+type ValidatedOpts = {
+	stores: string[];
+	keep_latest: number;
+	keep_newer_than?: Date;
+	protect?: (meta: SnapshotMeta) => boolean | Promise<boolean>;
+	observations: GcObservationPolicy;
+	dry_run: boolean;
+	batch: boolean;
+	batch_size: number;
+	concurrency: number;
+};
+
+/**
+ * Validates numeric/boolean opts and collapses duplicate store ids (order
+ * kept). Runs before any I/O: a bad option can never reach a listing.
+ */
+function validate_opts(opts: GcOpts): Result<ValidatedOpts, CorpusError> {
+	const stores = [...new Set(opts.stores)];
+	if (stores.length === 0) {
+		return err(invalid_config("gc(): stores must be a non-empty list of store ids"));
+	}
+	const keep_latest = opts.keep_latest ?? 1;
+	if (!Number.isInteger(keep_latest) || keep_latest < 1) {
+		return err(invalid_config(`gc(): keep_latest must be an integer >= 1 (got ${String(keep_latest)})`));
+	}
+	const batch_size = opts.batch_size ?? 1000;
+	if (!Number.isInteger(batch_size) || batch_size < 1) {
+		return err(invalid_config(`gc(): batch_size must be an integer >= 1 (got ${String(batch_size)})`));
+	}
+	const concurrency = opts.concurrency ?? 4;
+	if (!Number.isInteger(concurrency) || concurrency < 1) {
+		return err(invalid_config(`gc(): concurrency must be an integer >= 1 (got ${String(concurrency)})`));
+	}
+	return ok({
+		stores,
+		keep_latest,
+		...(opts.keep_newer_than !== undefined && { keep_newer_than: opts.keep_newer_than }),
+		...(opts.protect !== undefined && { protect: opts.protect }),
+		observations: opts.observations ?? "protect",
+		dry_run: opts.dry_run ?? false,
+		batch: opts.batch ?? true,
+		batch_size,
+		concurrency,
+	});
+}
+
+/**
+ * Lists every store's newest-first snapshots through the tracker (a tracked
+ * error — including a missing `list_stores`, which makes the global
+ * reference scan impossible — aborts before anything is deleted). Used by
+ * both the initial scan and the post-commit rescan.
+ */
+async function list_all_metas(
+	backend: Backend,
+	tracker: ErrorTracker,
+): Promise<Result<Map<string, SnapshotMeta[]>, CorpusError>> {
+	const list_stores = backend.metadata.list_stores;
+	if (list_stores === undefined) {
+		return err(
+			invalid_config(
+				"gc(): backend has no metadata.list_stores() — a global reference scan is impossible without store enumeration",
+			),
+		);
+	}
+	const store_ids = await collect_listing(tracker, list_stores());
+	if (!store_ids.ok) return err(store_ids.error);
+
+	const metas_by_store = new Map<string, SnapshotMeta[]>();
+	for (const store_id of store_ids.value) {
+		const metas = await collect_listing(tracker, backend.metadata.list(store_id));
+		if (!metas.ok) return err(metas.error);
+		metas_by_store.set(store_id, metas.value);
+	}
+	return ok(metas_by_store);
+}
+
+/** `scan` — full reference state: every store's listing plus every observation row. */
+async function scan(backend: Backend, tracker: ErrorTracker): Promise<Result<Scan, CorpusError>> {
+	const metas_by_store = await list_all_metas(backend, tracker);
+	if (!metas_by_store.ok) return err(metas_by_store.error);
+
+	const by_id = new Map<VersionKey, SnapshotMeta>();
+	for (const metas of metas_by_store.value.values()) {
+		for (const meta of metas) by_id.set(version_id(meta.store_id, meta.version), meta);
+	}
+
+	let observations: Observation[] = [];
+	const observations_client = backend.observations;
+	if (observations_client !== undefined) {
+		const rows = await collect_listing(tracker, observations_client.query());
+		if (!rows.ok) return err(rows.error);
+		observations = rows.value;
+	}
+
+	return ok({
+		store_ids: [...metas_by_store.value.keys()],
+		metas_by_store: metas_by_store.value,
+		by_id,
+		observations,
+	});
+}
+
+/**
+ * `plan` — pure over the scan (the only async input is the `protect` hook,
+ * consulted per deletion candidate). Retention → hook → observation
+ * protection → non-selected stores → parents fixpoint; whatever remains in
+ * a selected store is deleted, and its `data_key`s become blob candidates.
+ */
+async function plan_gc(
+	scan_state: Scan,
+	opts: {
+		stores: string[];
+		keep_latest: number;
+		keep_newer_than?: Date;
+		protect?: (meta: SnapshotMeta) => boolean | Promise<boolean>;
+		observations: GcObservationPolicy;
+	},
+): Promise<Result<Plan, CorpusError>> {
+	const selected = new Set(opts.stores);
+
+	// Retention: first keep_latest per entity group in newest-first listing
+	// order (position counts every group member), plus keep_newer_than.
+	const retention_kept = new Set<VersionKey>();
+	for (const store_id of opts.stores) {
+		const seen = new Map<string, number>();
+		for (const meta of scan_state.metas_by_store.get(store_id) ?? []) {
+			const group = entity_group(meta);
+			const position = seen.get(group) ?? 0;
+			seen.set(group, position + 1);
+			const newer = opts.keep_newer_than !== undefined && meta.created_at >= opts.keep_newer_than;
+			if (position < opts.keep_latest || newer) retention_kept.add(version_id(store_id, meta.version));
+		}
+	}
+
+	// The protect hook: consulted only for deletion candidates (retention-kept
+	// versions never reach it). A throw or rejection aborts everything.
+	const hook_kept = new Set<VersionKey>();
+	const protect = opts.protect;
+	if (protect !== undefined) {
+		for (const store_id of opts.stores) {
+			for (const meta of scan_state.metas_by_store.get(store_id) ?? []) {
+				const id = version_id(store_id, meta.version);
+				if (retention_kept.has(id) || hook_kept.has(id)) continue;
+				const verdict = await try_catch_async(() => Promise.resolve(protect(meta)), storage_error("gc.protect"));
+				if (!verdict.ok) return err(verdict.error);
+				if (verdict.value) hook_kept.add(id);
+			}
+		}
+	}
+
+	// Observation pointers protect the versions they name. "protect" covers
+	// source AND derived_from; "cascade" keeps derived_from only.
+	const obs_protected = new Set<VersionKey>();
+	for (const obs of scan_state.observations) {
+		const pointers =
+			opts.observations === "protect" ? [obs.source, ...(obs.derived_from ?? [])] : (obs.derived_from ?? []);
+		for (const pointer of pointers) {
+			const pid = version_id(pointer.store_id, pointer.version);
+			if (scan_state.by_id.has(pid)) obs_protected.add(pid);
+		}
+	}
+
+	// Survivors: all retention/hook/observation keeps, plus EVERY version of
+	// every non-selected store, closed transitively over `parents` to a
+	// fixpoint (a parent named by any survivor — any store — survives too).
+	const survivors = new Set<VersionKey>([...retention_kept, ...hook_kept, ...obs_protected]);
+	for (const [id, meta] of scan_state.by_id) {
+		if (!selected.has(meta.store_id)) survivors.add(id);
+	}
+	const queue = [...survivors];
+	while (queue.length > 0) {
+		const id = queue.pop();
+		if (id === undefined) break;
+		const meta = scan_state.by_id.get(id);
+		if (meta === undefined) continue;
+		for (const parent of meta.parents) {
+			const pid = version_id(parent.store_id, parent.version);
+			if (scan_state.by_id.has(pid) && !survivors.has(pid)) {
+				survivors.add(pid);
+				queue.push(pid);
+			}
+		}
+	}
+
+	const deleted_by_store = new Map<string, SnapshotMeta[]>();
+	const kept_by_store = new Map<string, number>();
+	for (const store_id of opts.stores) {
+		const metas = scan_state.metas_by_store.get(store_id) ?? [];
+		const deleted = metas.filter((meta) => !survivors.has(version_id(store_id, meta.version)));
+		deleted_by_store.set(store_id, deleted);
+		kept_by_store.set(store_id, metas.length - deleted.length);
+	}
+
+	// Cascade: observation rows whose SOURCE is a deleted version go away
+	// with it (derived_from-referencing versions are already protected above).
+	const obs_delete_ids: string[] = [];
+	const obs_delete_by_version = new Map<VersionKey, string[]>();
+	if (opts.observations === "cascade") {
+		for (const obs of scan_state.observations) {
+			const sid = version_id(obs.source.store_id, obs.source.version);
+			const source = scan_state.by_id.get(sid);
+			if (source === undefined) continue;
+			if (selected.has(source.store_id) && !survivors.has(sid)) {
+				obs_delete_ids.push(obs.id);
+				const ids = obs_delete_by_version.get(sid) ?? [];
+				ids.push(obs.id);
+				obs_delete_by_version.set(sid, ids);
+			}
+		}
+	}
+
+	// Blob candidates: data keys of deleted versions, attributed to the FIRST
+	// selected store (in opts.stores order) whose deleted version referenced
+	// the key; bytes are counted once per distinct key.
+	const blob_plan = new Map<string, { bytes: number; store: string }>();
+	for (const store_id of opts.stores) {
+		for (const meta of deleted_by_store.get(store_id) ?? []) {
+			if (!blob_plan.has(meta.data_key)) {
+				blob_plan.set(meta.data_key, { bytes: meta.size_bytes, store: store_id });
+			}
+		}
+	}
+
+	return ok({ deleted_by_store, kept_by_store, obs_delete_ids, obs_delete_by_version, blob_plan });
+}
+
+/**
+ * Deletes one version's metadata, with `observations: "cascade"` semantics:
+ * its observation rows go FIRST (a crash between the two then leaves an
+ * orphan observation pointing at a still-live version — safe — never the
+ * reverse).
+ */
+async function remove_version(
+	backend: Backend,
+	store_id: string,
+	version: string,
+	observation_ids: string[] | undefined,
+): Promise<Result<void, CorpusError>> {
+	const observations_client = backend.observations;
+	if (observation_ids !== undefined && observations_client !== undefined) {
+		for (const id of observation_ids) {
+			const removed_obs = await observations_client.delete(id);
+			if (!removed_obs.ok) return err(removed_obs.error);
+		}
+	}
+	return backend.metadata.delete(store_id, version);
+}
+
+/**
+ * The `BatchOp` list for one metadata chunk: each version's `meta_delete`
+ * followed by its cascaded `observation_delete` ops, so the pair commits
+ * atomically in the same `apply_batch` chunk.
+ */
+function chunk_ops(plan: Plan, store_id: string, chunk: readonly SnapshotMeta[]): BatchOp[] {
+	const ops: BatchOp[] = [];
+	for (const meta of chunk) {
+		ops.push({ type: "meta_delete", store_id, version: meta.version });
+		const obs_ids = plan.obs_delete_by_version.get(version_id(store_id, meta.version));
+		if (obs_ids !== undefined) {
+			for (const id of obs_ids) ops.push({ type: "observation_delete", id });
+		}
+	}
+	return ops;
+}
+
+/**
+ * `commit_metadata` — the destructive step for version metadata. Batched
+ * (backend has `apply_batch` and `batch` is not false): chunks of
+ * `batch_size` per store, each chunk carrying a version's `meta_delete` AND
+ * its cascaded `observation_delete` ops together so the pair is atomic.
+ * Sequential otherwise, with the observation deleted before its version's
+ * metadata. A failure stops BEFORE the rescan — blobs are never touched
+ * after a failed metadata commit.
+ */
+async function commit_metadata(
+	backend: Backend,
+	plan: Plan,
+	opts: ValidatedOpts,
+	emit: (event: GcProgressEvent) => void,
+): Promise<Result<void, CorpusError>> {
+	const apply_batch = opts.batch ? backend.apply_batch : undefined;
+
+	for (const store_id of opts.stores) {
+		const deleted = plan.deleted_by_store.get(store_id) ?? [];
+
+		if (apply_batch !== undefined) {
+			for (let offset = 0; offset < deleted.length; offset += opts.batch_size) {
+				const chunk = deleted.slice(offset, offset + opts.batch_size);
+				const commit = await apply_batch(chunk_ops(plan, store_id, chunk));
+				if (!commit.ok) return err(commit.error);
+			}
+		} else {
+			for (const meta of deleted) {
+				const removed = await remove_version(
+					backend,
+					store_id,
+					meta.version,
+					plan.obs_delete_by_version.get(version_id(store_id, meta.version)),
+				);
+				if (!removed.ok) return err(removed.error);
+			}
+		}
+
+		emit({ type: "store_committed", store_id, versions_deleted: deleted.length });
+	}
+	return ok(undefined);
+}
+
+/**
+ * `rescan_refcounts` — the second full metadata scan (through the tracker):
+ * the set of `data_key`s any surviving snapshot anywhere on the backend
+ * references. A tracked error aborts here, before the first blob delete.
+ */
+async function rescan_refcounts(backend: Backend, tracker: ErrorTracker): Promise<Result<Set<string>, CorpusError>> {
+	const metas_by_store = await list_all_metas(backend, tracker);
+	if (!metas_by_store.ok) return err(metas_by_store.error);
+
+	const referenced = new Set<string>();
+	for (const metas of metas_by_store.value.values()) {
+		for (const meta of metas) referenced.add(meta.data_key);
+	}
+	return ok(referenced);
+}
+
+/**
+ * `delete_blobs` — deletes only the plan's blob keys the rescan proves
+ * unreferenced, bounded by `concurrency`. A `not_found` error is an
+ * already-deleted blob (every built-in data delete is idempotent anyway:
+ * memory just removes the Map entry, file checks `exists` first, remote-r2
+ * ignores 404s explicitly, and R2/S3 deletes of missing objects succeed).
+ * Any other failure is returned AFTER the metadata is already gone — a
+ * leaked blob, never dangling metadata.
+ */
+async function delete_blobs(
+	backend: Backend,
+	plan: Plan,
+	referenced: ReadonlySet<string>,
+	concurrency: number,
+): Promise<Result<Set<string>, CorpusError>> {
+	const candidates = [...plan.blob_plan.keys()].filter((key) => !referenced.has(key));
+
+	const deleted_keys = new Set<string>();
+	let aborted: CorpusError | undefined;
+	await parallel_map(
+		candidates,
+		async (data_key) => {
+			if (aborted !== undefined) return;
+			const result = await backend.data.delete(data_key);
+			if (result.ok) {
+				deleted_keys.add(data_key);
+				return;
+			}
+			if (result.error.kind !== "not_found") aborted = result.error;
+		},
+		concurrency,
+	);
+	if (aborted !== undefined) return err(aborted);
+	return ok(deleted_keys);
+}
+
+/** Builds the `GcSummary`. `deleted_keys` is plan-complete for `dry_run`, rescan-verified otherwise. */
+function build_summary(
+	plan: Plan,
+	stores: string[],
+	dry_run: boolean,
+	deleted_keys: ReadonlySet<string>,
+	observations: GcObservationPolicy,
+): GcSummary {
+	const per_store_stats = new Map<string, GcStoreStats>();
+	for (const store_id of stores) {
+		per_store_stats.set(store_id, {
+			versions_deleted: plan.deleted_by_store.get(store_id)?.length ?? 0,
+			versions_kept: plan.kept_by_store.get(store_id) ?? 0,
+			blobs_deleted: 0,
+			bytes_freed: 0,
+		});
+	}
+
+	let blobs_deleted = 0;
+	let bytes_freed = 0;
+	for (const key of deleted_keys) {
+		const info = plan.blob_plan.get(key);
+		if (info === undefined) continue;
+		blobs_deleted++;
+		bytes_freed += info.bytes;
+		const stats = per_store_stats.get(info.store);
+		if (stats !== undefined) {
+			per_store_stats.set(info.store, {
+				...stats,
+				blobs_deleted: stats.blobs_deleted + 1,
+				bytes_freed: stats.bytes_freed + info.bytes,
+			});
+		}
+	}
+
+	const per_store: Record<string, GcStoreStats> = Object.fromEntries(per_store_stats);
+	const totals = [...per_store_stats.values()].reduce(
+		(acc, stats) => ({
+			versions_deleted: acc.versions_deleted + stats.versions_deleted,
+			versions_kept: acc.versions_kept + stats.versions_kept,
+		}),
+		{ versions_deleted: 0, versions_kept: 0 },
+	);
+
+	return {
+		stores: [...stores],
+		versions_deleted: totals.versions_deleted,
+		versions_kept: totals.versions_kept,
+		blobs_deleted,
+		bytes_freed,
+		dry_run,
+		per_store,
+		...(observations === "cascade" && { observations_deleted: plan.obs_delete_ids.length }),
+	};
+}
+
+/**
+ * Garbage-collect version metadata and data blobs on one backend.
+ * @category Core
+ * @group Gc
+ *
+ * Deletes the versions of `opts.stores` that retention, protection, and
+ * parent linkage do not keep (see the module doc for the full semantics and
+ * the crash/race model), then frees each deleted version's blob — but only
+ * after a second full scan proves no surviving snapshot references it.
+ * Metadata always goes before blobs: a crash leaks unreferenced blobs and
+ * never leaves dangling metadata.
+ *
+ * The backend MUST be built with `with_error_tracking()`'s `on_event` and
+ * that same `tracker` passed in `opts.tracker` — every listing gc performs
+ * goes through it, and a tracked error (a failed `list_stores`, `list`, or
+ * `observations.query`) aborts the run before the next destructive step,
+ * because a silently-truncated listing under-counts references.
+ *
+ * The run is idempotent: re-running `gc()` with the same options deletes
+ * nothing further (metadata presence already resolved the first run).
+ *
+ * @param backend - Backend to collect. Its `list_stores` is required (a global reference scan is impossible without it).
+ * @param opts - Explicit `stores`, the required `tracker`, retention (`keep_latest`, `keep_newer_than`), `protect`, observation policy, `dry_run`, batching, concurrency, progress callback
+ * @returns A `GcSummary` on success, or the first `CorpusError` encountered — with blob deletes only ever failing AFTER metadata commits (a leak, not a dangle)
+ *
+ * @example
+ * ```ts
+ * const { on_event, tracker } = with_error_tracking()
+ * const backend = create_file_backend({ base_path: "./data", on_event })
+ *
+ * const result = await gc(backend, {
+ *   stores: ["items"],
+ *   tracker,
+ *   keep_latest: 2,
+ *   dry_run: true,
+ * })
+ * if (result.ok) console.log(`would free ${result.value.bytes_freed} bytes`)
+ * ```
+ */
+export async function gc(backend: Backend, opts: GcOpts): Promise<Result<GcSummary, CorpusError>> {
+	const validated = validate_opts(opts);
+	if (!validated.ok) return validated;
+	const emit_progress = opts.on_progress ?? noop_progress;
+
+	const scan_state = await scan(backend, opts.tracker);
+	if (!scan_state.ok) return err(scan_state.error);
+
+	const planned = await plan_gc(scan_state.value, {
+		stores: validated.value.stores,
+		keep_latest: validated.value.keep_latest,
+		...(validated.value.keep_newer_than !== undefined && { keep_newer_than: validated.value.keep_newer_than }),
+		...(validated.value.protect !== undefined && { protect: validated.value.protect }),
+		observations: validated.value.observations,
+	});
+	if (!planned.ok) return err(planned.error);
+
+	for (const store_id of validated.value.stores) {
+		emit_progress({
+			type: "store_planned",
+			store_id,
+			versions_deleted: planned.value.deleted_by_store.get(store_id)?.length ?? 0,
+			versions_kept: planned.value.kept_by_store.get(store_id) ?? 0,
+		});
+	}
+
+	if (validated.value.dry_run) {
+		return ok(
+			build_summary(
+				planned.value,
+				validated.value.stores,
+				true,
+				new Set(planned.value.blob_plan.keys()),
+				validated.value.observations,
+			),
+		);
+	}
+
+	const committed = await commit_metadata(backend, planned.value, validated.value, emit_progress);
+	if (!committed.ok) return err(committed.error);
+
+	const referenced = await rescan_refcounts(backend, opts.tracker);
+	if (!referenced.ok) return err(referenced.error);
+
+	const deleted_keys = await delete_blobs(backend, planned.value, referenced.value, validated.value.concurrency);
+	if (!deleted_keys.ok) return err(deleted_keys.error);
+
+	let bytes_freed = 0;
+	for (const key of deleted_keys.value) {
+		bytes_freed += planned.value.blob_plan.get(key)?.bytes ?? 0;
+	}
+	emit_progress({ type: "blobs_deleted", blobs_deleted: deleted_keys.value.size, bytes_freed });
+
+	return ok(
+		build_summary(planned.value, validated.value.stores, false, deleted_keys.value, validated.value.observations),
+	);
+}
+
+```
+
+---
+
 ### index.ts
 
 ```typescript
@@ -18028,6 +18997,14 @@ export {
 	type CopySummary,
 } from "./copy.js";
 export { with_error_tracking, collect_listing, type ErrorTracker } from "./listing.js";
+export {
+	gc,
+	type GcOpts,
+	type GcObservationPolicy,
+	type GcProgressEvent,
+	type GcStoreStats,
+	type GcSummary,
+} from "./gc.js";
 
 export { define_config, type CorpusCliConfig } from "./cli/config-schema.js";
 
