@@ -68,8 +68,10 @@
  * sequential and the run is re-runnable.
  *
  * `dry_run` stops after planning: no metadata, observation, or blob call is
- * made, and neither `store_committed` nor `blobs_deleted` events fire; blob
- * counts in the summary are plan-time (no rescan has run yet).
+ * made, and neither `store_committed` nor `blobs_deleted` events fire.
+ * Version counts are exact; blob counts are plan-time — an upper bound on
+ * what a real run frees, because the real run rechecks references after the
+ * metadata deletes and keeps a blob a survivor still references.
  *
  * Workers: large gc runs hit subrequest limits — run gc from a laptop via
  * `@f0rbit/corpus/remote`, or chunk `opts.stores` across scheduled jobs.
@@ -673,7 +675,7 @@ function build_summary(
  * @example
  * ```ts
  * const { on_event, tracker } = with_error_tracking()
- * const backend = create_file_backend({ base_dir: "./data", on_event })
+ * const backend = create_file_backend({ base_path: "./data", on_event })
  *
  * const result = await gc(backend, {
  *   stores: ["items"],
