@@ -136,6 +136,25 @@ export function create_store<T>(backend: Backend, definition: StoreDefinition<st
 				emit({ type: "error", error: data_result.error });
 				return data_result;
 			}
+		} else {
+			// Dedup self-heal (plan AD-9/AD-10): gc() deletes a blob after a
+			// metadata rescan, so a dedup hit can land on a key whose blob is
+			// already gone (or is about to be deleted under the AD-9 race).
+			// Without this check the dangling version is permanent — every
+			// later put of the same content dedups onto the missing key. The
+			// NEXT put of that content repairs it here by re-uploading the
+			// in-hand bytes under the same key. This must NOT be removed as
+			// redundant: it is the only repair path for the gc race. `exists`
+			// resolving false on a probe failure is acceptable — re-uploading
+			// content-addressed bytes is harmless and idempotent.
+			const blob_exists = await backend.data.exists(data_key);
+			if (!blob_exists) {
+				const heal_result = await backend.data.put(data_key, bytes);
+				if (!heal_result.ok) {
+					emit({ type: "error", error: heal_result.error });
+					return heal_result;
+				}
+			}
 		}
 
 		emit({ type: "data_put", store_id: id, version, size_bytes: bytes.length, deduplicated });
@@ -467,6 +486,8 @@ function build_corpus<Stores extends Record<string, Store<any>>>(
 		const tombstoned_meta = new Set<string>(); // key: `${store_id}:${version}` deleted in-tx
 		const commits: SnapshotMeta[] = [];
 		const observations: Observation[] = [];
+		// data keys re-uploaded by the dedup self-heal: shared with committed metadata, so never compensated away
+		const healed_keys = new Set<string>();
 
 		function find_buffered_by_hash(store_id: string, content_hash: string): SnapshotMeta | undefined {
 			const prefix = `${store_id}:`;
@@ -530,9 +551,13 @@ function build_corpus<Stores extends Record<string, Store<any>>>(
 
 				// dedup against buffer first, then live backend
 				let existing_data_key: string | undefined = find_buffered_by_hash(store.id, content_hash)?.data_key;
+				let live_dedup = false;
 				if (!existing_data_key) {
 					const live = await b.metadata.find_by_hash(store.id, content_hash);
-					if (live) existing_data_key = live.data_key;
+					if (live) {
+						existing_data_key = live.data_key;
+						live_dedup = true;
+					}
 				}
 
 				const data_key =
@@ -544,6 +569,21 @@ function build_corpus<Stores extends Record<string, Store<any>>>(
 				if (!existing_data_key) {
 					ops.push({ type: "data_put", data_key, bytes });
 					buffered_data.set(data_key, bytes);
+				} else if (live_dedup) {
+					// Dedup self-heal (plan AD-9/AD-10), tx mirror of do_put's heal:
+					// a live dedup hit can point at a blob gc already deleted (the
+					// in-tx buffer is safe — it only holds keys this tx wrote or
+					// verified above). Buffer the re-upload as a normal data_put op
+					// so it commits atomically with the metadata. Must NOT be
+					// removed as redundant — it is the only repair path for the gc
+					// race. Probe failure resolving false is acceptable (harmless,
+					// idempotent re-upload of content-addressed bytes).
+					const blob_exists = await b.data.exists(data_key);
+					if (!blob_exists) {
+						ops.push({ type: "data_put", data_key, bytes });
+						buffered_data.set(data_key, bytes);
+						healed_keys.add(data_key);
+					}
 				}
 
 				const meta: SnapshotMeta = {
@@ -669,7 +709,9 @@ function build_corpus<Stores extends Record<string, Store<any>>>(
 		}
 
 		// commit phase
-		const commit_result = b.apply_batch ? await b.apply_batch(ops) : await sequential_apply_with_compensation(b, ops);
+		const commit_result = b.apply_batch
+			? await b.apply_batch(ops)
+			: await sequential_apply_with_compensation(b, ops, healed_keys);
 
 		in_transaction = false;
 		if (!commit_result.ok) {
@@ -753,6 +795,7 @@ function corpus_error_to_native(e: CorpusError): Error {
 async function sequential_apply_with_compensation(
 	backend: Backend,
 	ops: BatchOp[],
+	healed_keys: ReadonlySet<string>,
 ): Promise<Result<void, CorpusError>> {
 	const applied: BatchOp[] = [];
 
@@ -774,7 +817,7 @@ async function sequential_apply_with_compensation(
 				compensation_failed = true;
 				continue;
 			}
-			const undo = await compensate_op(backend, applied_op);
+			const undo = await compensate_op(backend, applied_op, healed_keys);
 			if (!undo.ok) {
 				compensation_failed = true;
 				compensation_cause = compensation_cause ?? corpus_error_to_native(undo.error);
@@ -827,12 +870,19 @@ async function apply_single_op(backend: Backend, op: BatchOp): Promise<Result<vo
 	}
 }
 
-async function compensate_op(backend: Backend, op: BatchOp): Promise<Result<void, CorpusError>> {
+async function compensate_op(
+	backend: Backend,
+	op: BatchOp,
+	healed_keys: ReadonlySet<string>,
+): Promise<Result<void, CorpusError>> {
 	switch (op.type) {
 		case "meta_put":
 			return backend.metadata.delete(op.meta.store_id, op.meta.version);
 		case "data_put":
-			// content-addressed and idempotent — best-effort delete; absence is fine
+			// content-addressed and idempotent — best-effort delete. A healed key is shared with
+			// committed metadata (a concurrent put may have deduped onto the re-uploaded blob), so
+			// it is never deleted: leaking an orphan blob is the safe direction.
+			if (healed_keys.has(op.data_key)) return ok(undefined);
 			return backend.data.delete(op.data_key);
 		case "observation_put": {
 			if (!backend.observations) return ok(undefined);
