@@ -35,6 +35,7 @@ import { create_memory_backend } from "../../backend/memory.js";
 import { create_layered_backend } from "../../backend/layered.js";
 import { create_corpus, define_store, json_codec } from "../../index.js";
 import { storage_error } from "../../backend/errors.js";
+import { define_observation_type } from "../../observations/index.js";
 import { err, type Backend, type SnapshotMeta } from "../../types.js";
 
 const item_schema = z.object({ id: z.string(), value: z.number() });
@@ -337,7 +338,90 @@ describe("gc safety (fault injection)", () => {
 		expect(await base.data.exists("s/k2")).toBe(true);
 	});
 
-	it("dry_run performs zero mutating calls and matches the later real run's summary", async () => {
+	it("a tracked listing failure during the rescan aborts before the first blob delete", async () => {
+		const { on_event, tracker } = with_error_tracking();
+		const base = create_memory_backend({ on_event });
+		await seed(base, make_meta({ store_id: "s", version: "v1", data_key: "s/k1", created_at: at(0) }));
+		await seed(base, make_meta({ store_id: "s", version: "v2", data_key: "s/k2", created_at: at(1) }));
+
+		// The first full scan lists fine; the second (rescan) listing truncates and reports through the tracker.
+		let stores_listings = 0;
+		let truncate = false;
+		const base_list_stores = base.metadata.list_stores;
+		if (base_list_stores === undefined) throw new Error("memory backend has list_stores");
+		const broken: Backend = {
+			...base,
+			metadata: {
+				...base.metadata,
+				list_stores: () => {
+					truncate = ++stores_listings > 1;
+					return base_list_stores();
+				},
+				list: (store_id, opts) =>
+					truncate
+						? (async function* () {
+								on_event({ type: "error", error: storage_error("metadata.list")(new Error("truncated listing")) });
+							})()
+						: base.metadata.list(store_id, opts),
+			},
+		};
+
+		const rec: Recorder = { calls: [] };
+		const result = await gc(recording(broken, rec), { stores: ["s"], tracker, keep_latest: 1, batch: false });
+		expect(result.ok).toBe(false);
+		expect(rec.calls.filter((call) => call.startsWith("data.delete"))).toEqual([]);
+		expect(await base.data.exists("s/k1")).toBe(true);
+	});
+
+	it("a failed observation listing aborts with zero mutations", async () => {
+		const { on_event, tracker } = with_error_tracking();
+		const base = create_memory_backend({ on_event });
+		await seed(base, make_meta({ store_id: "s", version: "v1", data_key: "s/k1", created_at: at(0) }));
+		await seed(base, make_meta({ store_id: "s", version: "v2", data_key: "s/k2", created_at: at(1) }));
+		const observations = base.observations;
+		if (observations === undefined) throw new Error("memory backend has observations");
+
+		const broken: Backend = {
+			...base,
+			observations: {
+				...observations,
+				query: () =>
+					(async function* () {
+						on_event({ type: "error", error: storage_error("observations.query_rows")(new Error("truncated")) });
+					})(),
+			},
+		};
+
+		const rec: Recorder = { calls: [] };
+		const result = await gc(recording(broken, rec), { stores: ["s"], tracker, keep_latest: 1 });
+		expect(result.ok).toBe(false);
+		expect(rec.calls).toEqual([]);
+		expect(await list_versions(base, "s")).toEqual(["v2", "v1"]);
+	});
+
+	it("cascade commits a version's meta_delete and its observation_delete in one apply_batch", async () => {
+		const { on_event, tracker } = with_error_tracking();
+		const base = create_memory_backend({ on_event });
+		await seed(base, make_meta({ store_id: "s", version: "v1", data_key: "s/k1", created_at: at(0) }));
+		await seed(base, make_meta({ store_id: "s", version: "v2", data_key: "s/k2", created_at: at(1) }));
+		const observations = base.observations;
+		if (observations === undefined) throw new Error("memory backend has observations");
+		const put = await observations.put(define_observation_type("gcnote", z.object({ n: z.string() })), {
+			id: "obs_c0",
+			source: { store_id: "s", version: "v1" },
+			content: { n: "x" },
+		});
+		if (!put.ok) throw new Error(`seed observation: ${put.error.kind}`);
+
+		const rec: Recorder = { calls: [] };
+		const result = await gc(recording(base, rec), { stores: ["s"], tracker, keep_latest: 1, observations: "cascade" });
+		expect(result.ok).toBe(true);
+		expect(rec.calls.filter((call) => call.startsWith("apply_batch"))).toEqual([
+			"apply_batch meta_delete+observation_delete",
+		]);
+	});
+
+	it("dry_run performs zero mutating calls (summary equals the real run's when no survivor shares a blob)", async () => {
 		const { on_event, tracker } = with_error_tracking();
 		const base = create_memory_backend({ on_event });
 		await seed(base, make_meta({ store_id: "s", version: "v1", data_key: "s/k1", created_at: at(0) }));
