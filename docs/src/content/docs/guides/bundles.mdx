@@ -137,6 +137,112 @@ const built = await build_bundle({
 
 `copy()` with `observations: true` selects observation rows with the same exclusive watermarks (`created_after` / `created_before`), so snapshots and their annotations select against the same clock. See [Copy](/corpus/api/copy/) for the full option surface.
 
+## Stopping re-ships
+
+A snapshot is immutable, so `copy()`'s skip rule is metadata presence — but the producer keeps writing snapshots, and most of them say the same thing as the last one ("this page is unchanged since 06:00"). Ship less with three layers, in the order to reach for them.
+
+### 1. Don't snapshot the noise (producer side)
+
+Normalise volatile fields out of the payload before it ever becomes a snapshot — `fetched_at`, crawl duration, timings — and write with `if_changed`. An unchanged payload then writes nothing at all (no data, no metadata, no version), and only fresh results go into the next bundle:
+
+```typescript
+import { create_corpus, define_store, json_codec } from "@f0rbit/corpus";
+import { create_file_backend } from "@f0rbit/corpus/file";
+import { z } from "zod";
+
+const corpus = create_corpus()
+  .with_backend(create_file_backend({ base_path: "./outbox" }))
+  .with_store(define_store("docs", json_codec(z.object({ title: z.string() }))))
+  .build();
+
+const put = await corpus.stores.docs.put(
+  { title: "Weekly report" }, // built by your pipeline; volatile fields already normalised out
+  { if_changed: true },
+);
+if (put.ok && !put.value.unchanged) {
+  console.log(`new snapshot ${put.value.version}`); // this one goes into the next bundle
+}
+```
+
+With `entity_key` the comparison is scoped to that entity's latest snapshot, so one shared store can hold per-entity state. The comparison is against the latest snapshot only — reverting B → A still writes, by design; the full semantics live in the `PutOpts.if_changed` docs.
+
+### 2. Skip unchanged at the destination
+
+Bundles still occasionally re-ship identical content — a producer crash, a watermark landing in the same millisecond as a write, a hand-edited fill. `skip_unchanged` (passed as `filter`) makes the apply idempotent *by content*, per entity group:
+
+```typescript
+import { create_memory_backend, skip_unchanged } from "@f0rbit/corpus";
+import { apply_bundle, open_bundle } from "@f0rbit/corpus/bundle";
+import { z } from "zod";
+
+const opened = await open_bundle("./inbox/bundle", { meta_schema: z.object({ label: z.string() }) });
+if (opened.ok) {
+  const dest = create_memory_backend();
+  const applied = await apply_bundle(opened.value, dest, { filter: skip_unchanged });
+  if (applied.ok) console.log(`filtered: ${applied.value.stores.docs.versions_filtered ?? 0}`);
+}
+```
+
+A `drain` forwards it through `apply`:
+
+```typescript
+import { create_memory_backend, skip_unchanged } from "@f0rbit/corpus";
+import { create_memory_transport, drain } from "@f0rbit/corpus/bundle";
+import { z } from "zod";
+
+const result = await drain(create_memory_transport(), create_memory_backend(), {
+  open: { meta_schema: z.object({ label: z.string() }) },
+  apply: { filter: skip_unchanged },
+});
+```
+
+### 3. Compare payloads, not content hashes
+
+`skip_unchanged` compares `content_hash` — two payloads that differ only in a volatile field hash differently, so when you cannot normalise at write time, filter on the decoded payload instead. The filter's `ctx` carries the run's `{ source, dest }` backends; `create_store` over each reads a snapshot through the store's codec without re-reading metadata:
+
+```typescript
+import { create_store, define_store, json_codec, type Backend, type CopyFilter, type SnapshotMeta } from "@f0rbit/corpus";
+import { z } from "zod";
+
+const docs = define_store(
+  "docs",
+  json_codec(z.object({ title: z.string(), fetched_at: z.string() })),
+);
+
+const payload_filter: CopyFilter = async (candidate, existing, ctx) => {
+  const read = async (reader: Backend, meta: SnapshotMeta) => {
+    const got = await create_store(reader, docs).get_by_meta(meta);
+    return got.ok ? got.value.data : undefined;
+  };
+  const next = await read(ctx.source, candidate);
+  const current = existing === undefined ? undefined : await read(ctx.dest, existing);
+  const identity = (doc: { title: string } | undefined) => doc?.title ?? null; // ignores fetched_at
+  return identity(next) !== identity(current);
+};
+```
+
+`existing` is the destination's latest version in the candidate's entity group (one `entity_key`, or the single unkeyed group) and advances across the run, so this is a per-entity "did anything actually change" check, not a per-version one. The filter runs before any blob transfer and in `dry_run` too; a throw aborts the store with `storage_error` (`operation: "copy.filter"`).
+
+### 4. Guard replays against gc
+
+Once old versions start being deleted at the destination (a `gc` pass, shipping in the same release as the filter), replaying an old bundle would **resurrect** the versions it carries — apply is idempotent for what is still there, but a version the gc removed looks simply missing again. When re-draining an old queue after a gc, add a newer-than filter:
+
+```typescript
+import { copy, type CopyFilter } from "@f0rbit/corpus";
+import { create_file_backend } from "@f0rbit/corpus/file";
+
+const newer_than_dest: CopyFilter = (candidate, existing) =>
+  existing === undefined || candidate.created_at > existing.created_at;
+
+const result = await copy(
+  create_file_backend({ base_path: "./data" }),
+  create_file_backend({ base_path: "./live" }),
+  { filter: newer_than_dest },
+);
+```
+
+A bundle whose versions all predate what the destination already holds in their entity groups is then filtered out entirely instead of writing anything back.
+
 ## Signing
 
 Signing is optional but is the point of the trust model: a signed manifest proves the producer authored these exact digests.

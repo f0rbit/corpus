@@ -3,7 +3,7 @@ title: Copy
 description: copy() — restic-style incremental cross-backend snapshot clone, with optional observation transfer.
 ---
 
-`copy(source, dest, opts)` clones the snapshots (metadata + data) of one or more stores from a source `Backend` to a destination `Backend`, transferring only what's missing at the destination. It is the engine behind the CLI's `clone` command and `apply_bundle`. `SnapshotMeta` is copied verbatim — version, timestamps, content hash, data key, parents, tags untouched: a clone is a replica, not a re-ingest. The module is Workers-safe (no Node built-ins).
+`copy(source, dest, opts)` clones the snapshots (metadata + data) of one or more stores from a source `Backend` to a destination `Backend`, transferring only what's missing at the destination. It is the engine behind the CLI's `clone` command and `apply_bundle`. `SnapshotMeta` is copied verbatim — version, timestamps, content hash, data key, parents, tags untouched: a clone is a replica, not a re-ingest. An optional per-candidate `filter` can skip candidates by content or watermark — see [Filtering](#filtering). The module is Workers-safe (no Node built-ins).
 
 ```typescript
 import { copy, create_memory_backend } from "@f0rbit/corpus";
@@ -23,6 +23,38 @@ const summary = await copy(create_memory_backend(), create_file_backend({ base_p
 - **Blob skip is data-key presence.** A blob is skipped when its `data_key` already exists at `dest` — from a prior run, or because another version in the same run shares the content-addressed key. Concurrent transfers of the same key share one in-flight promise, so a shared key transfers exactly once regardless of `concurrency`.
 - **Data is always written before metadata** for a given version — an interruption never leaves metadata pointing at missing data. Orphan blobs are harmless and self-heal (re-used by the `exists` skip on a later run).
 
+## Filtering
+
+`filter` is an optional per-candidate predicate — a way to copy less than "everything missing". It is consulted for every **candidate** (a source version NOT already present at `dest`), oldest-first (the reverse of the newest-first listing), sequentially, per store, **before any blob transfer** — nothing is transferred or committed for a store until its filter stage has returned. Return `true` to copy the candidate, `false` to skip it.
+
+```ts nocheck
+type CopyFilter = (
+  candidate: SnapshotMeta,
+  existing: SnapshotMeta | undefined,
+  ctx: CopyFilterContext, // { source, dest } — the same object for the whole run
+) => boolean | Promise<boolean>;
+```
+
+- **`existing` is the destination's latest snapshot in the candidate's entity group** — one `entity_key`, or the store's single unkeyed group (keyed and unkeyed never share a group). It is taken first-seen from the destination's own newest-first listing, and **advanced by every accepted candidate** whose `created_at` is at or after the current one — so in-run duplicates are filtered too, and `existing` always tracks what `get_latest` would return after the store's commits.
+- **`ctx` is read-only by contract.** The filter runs in `dry_run` too (the summary reflects what a filtered real run would do) and must not write; it receives the same `{ source, dest }` backends for every call of one run.
+- **A rejection transfers nothing** and emits `version_skipped` with `reason: "filtered"`, counted in `versions_filtered` — never `versions_skipped`, which keeps meaning "already present". With `observations: true`, rows whose `source.version` was filtered are dropped and counted in `observations.filtered` (without the drop they would dangle at the destination). The `versions_filtered` / `filtered` count keys are present **only when a filter is set** — without one, all output is byte-identical to previous versions.
+- **A filter that throws or rejects aborts the store** with `storage_error` (`operation: "copy.filter"`, cause = the thrown value) — nothing is transferred or committed for that store. Via `apply_bundle` / `drain` this is transient: the bundle stays pending and is retried later.
+
+`skip_unchanged` is the built-in filter: copy a candidate only when the destination's latest snapshot in its entity group has different content — or the group is empty:
+
+```typescript
+import { copy, skip_unchanged } from "@f0rbit/corpus";
+import { create_file_backend } from "@f0rbit/corpus/file";
+
+const result = await copy(
+  create_file_backend({ base_path: "./data" }),
+  create_file_backend({ base_path: "./backup" }),
+  { filter: skip_unchanged },
+);
+```
+
+Within one run it collapses in-run duplicates to their oldest representative per entity group (candidates arrive oldest-first, so the first accepted version sets `existing` and every identical later candidate is filtered). See [Bundles → Stopping re-ships](/corpus/guides/bundles/#stopping-re-ships) for the layered producer/apply/filter recipe and a payload-comparing filter that ignores volatile fields.
+
 ## `CopyOpts`
 
 | Field | Type | Meaning |
@@ -31,6 +63,7 @@ const summary = await copy(create_memory_backend(), create_file_backend({ base_p
 | `tags?` | `string[]` | Only versions carrying ALL of these tags (same semantics as `ListOpts.tags`). With `observations: true`, only rows whose `source_version` is among the listed versions (an SQL-side filter, applied before any storage-level limit). |
 | `after?` | `Date` | Only copy versions whose `created_at` is **strictly after** this instant — **exclusive** (`created_at > after`, mirrored by SQL `gt` in the D1 layer). With `observations: true`, the same `>` applies to the observation query's `created_after`, so snapshots and their observations select against the same clock. For incremental export, set `after` to the previous bundle's max `created_at` (those versions were already exported); the only miss is a write landing in that same millisecond after the previous listing, and passing `after` 1 ms earlier is safe because apply is idempotent. |
 | `before?` | `Date` | Only versions whose `created_at` is **strictly before** this instant — **exclusive** (`created_at < before`). Mirrored by the observation query's `created_before`. |
+| `filter?` | `CopyFilter` | Per-candidate predicate consulted before any blob transfer — see [Filtering](#filtering). |
 | `observations?` | `boolean` | Also copy each store's observation rows — see [Observations](#observations). Default `false`. |
 | `dry_run?` | `boolean` | Preview: destination presence is still checked (so `versions_copied` / `versions_skipped` reflect a real run), but nothing touches `dest.data` and nothing is written — `data_objects_copied` / `data_objects_skipped` / `bytes_copied` stay 0 (unknown, not "zero"). |
 | `concurrency?` | `number` | Max concurrent version-level transfers per store. Default 4. |
@@ -40,7 +73,7 @@ const summary = await copy(create_memory_backend(), create_file_backend({ base_p
 
 ## Progress events
 
-`CopyProgressEvent` — `store_start`, `version_copied`, `version_skipped`, `data_copied` (with `bytes`), `data_skipped`, and `store_done` (`{ store_id, versions_copied, versions_skipped, observations?: { copied, skipped } }`). `data_copied` / `data_skipped` fire at most once per distinct `data_key` per run (content-hash dedup). `store_done.observations` is present **only when `observations: true`** — absent (not `undefined`) otherwise, so existing consumers' output is unchanged.
+`CopyProgressEvent` — `store_start`, `version_copied`, `version_skipped`, `data_copied` (with `bytes`), `data_skipped`, and `store_done` (`{ store_id, versions_copied, versions_skipped, versions_filtered?: number, observations?: { copied, skipped, filtered? } }`). `data_copied` / `data_skipped` fire at most once per distinct `data_key` per run (content-hash dedup). A filter rejection makes `version_skipped` carry `reason: "filtered"`. `store_done.observations` is present **only when `observations: true`**, and `versions_filtered` / `observations.filtered` **only when `filter` is set** — absent (not `undefined`) otherwise, so existing consumers' output is unchanged.
 
 A version-level error short-circuits the rest of that store and is returned as the overall `err()`; the `on_progress` callback is the only channel reporting partial progress made before the failure.
 
@@ -51,15 +84,16 @@ type CopySummary = {
   stores: string[];
   versions_copied: number;
   versions_skipped: number;
+  versions_filtered?: number;
   data_objects_copied: number;
   data_objects_skipped: number;
   bytes_copied: number;
   dry_run: boolean;
-  observations?: { copied: number; skipped: number };
+  observations?: { copied: number; skipped: number; filtered?: number };
 };
 ```
 
-`observations` is present only when `observations: true` (CLI `clone --json` output is unchanged otherwise). In dry-run mode the data-object counts are unconditionally 0 — never print or imply them.
+`observations` is present only when `observations: true`; `versions_filtered` and `observations.filtered` only when `filter` is set (CLI `clone --json` output is unchanged otherwise). In dry-run mode the data-object counts are unconditionally 0 — never print or imply them.
 
 ## Batched path
 
@@ -77,7 +111,7 @@ With `observations: true`, each store's observation rows are copied **after that
 
 - Rows are committed **verbatim** — id and `created_at` preserved — through `dest.apply_batch` in `batch_size` chunks of `observation_put` ops (`observations.put` would re-stamp `created_at`). This requires `source.observations`, `dest.observations` **and** `dest.apply_batch`, checked once before any store is touched — the remote backend (no `apply_batch`) is unsupported as an observation destination.
 - A row id already present at the destination with **identical canonical content** is skipped; an id present with **different content** aborts the store with `validation_error` before anything is written (an id conflict between producers must not be silently dropped).
-- Selection mirrors the snapshot watermarks (`created_after` / `created_before`, exclusive) and, with `tags`, the row's `source_version`.
+- Selection mirrors the snapshot watermarks (`created_after` / `created_before`, exclusive) and, with `tags`, the row's `source_version`. With a `filter` set, rows whose `source.version` was filtered are dropped (counted in `observations.filtered`) rather than left dangling.
 
 ## Seeing listing failures
 

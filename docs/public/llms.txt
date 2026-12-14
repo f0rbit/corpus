@@ -119,8 +119,8 @@ Every public export, grouped by the source module that defines it.
 - Values: `create_corpus`, `create_store`
 
 ### copy.ts
-- Values: `copy`
-- Types: `CopyOpts`, `CopyProgressEvent`, `CopySummary`
+- Values: `copy`, `skip_unchanged`
+- Types: `CopyOpts`, `CopyFilter`, `CopyFilterContext`, `CopyProgressEvent`, `CopySummary`
 
 ### listing.ts
 - Values: `with_error_tracking`, `collect_listing`
