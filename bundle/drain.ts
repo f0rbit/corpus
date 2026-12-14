@@ -9,6 +9,13 @@
  * and the loop moves on to the next ref; every other error kind stops
  * the drain with no ack, so the bundle is retried later and projections
  * must be idempotent.
+ *
+ * `opts.apply.filter` is inherited from {@link ApplyBundleOpts} and
+ * forwarded to `copy()` inside `apply_bundle` (AD-3 semantics: per-entity
+ * latest, oldest-first candidates). A filter that throws or rejects
+ * surfaces as `copy()`'s `storage_error` (`operation: "copy.filter"`) —
+ * NOT a `bundle_rejected`, so the drain stops with no ack and the bundle
+ * stays pending for a later retry.
  */
 
 import type { Backend, BundleRejectReason, CorpusError, Result } from "../types.js";

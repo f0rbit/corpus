@@ -25,6 +25,7 @@
 		"types.ts",
 		"corpus.ts",
 		"copy.ts",
+		"entity-group.ts",
 		"utils.ts",
 		"schema.ts",
 		"sst.ts",

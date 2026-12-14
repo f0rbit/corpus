@@ -207,6 +207,8 @@ const write_workspace = async (dir: string, by_file: Map<string, Snippet>): Prom
 				"CorpusSnapshotInsert",
 				"FetchError",
 				"CopyOpts",
+				"CopyFilter",
+				"CopyFilterContext",
 				"CopyProgressEvent",
 				"CopySummary",
 				"ErrorTracker",

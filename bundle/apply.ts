@@ -10,7 +10,11 @@
  * the available set, else `invalid_config`. The observation pass is
  * requested from `copy()` iff the manifest carries observations that touch
  * a selected store, so a snapshot-only bundle still applies to a
- * destination without `apply_batch` (e.g. the remote backend).
+ * destination without `apply_batch` (e.g. the remote backend). An optional
+ * `opts.filter` forwards to `copy()` unchanged (see {@link CopyFilter});
+ * a filter throw/rejection surfaces as `copy()`'s `storage_error`
+ * (`operation: "copy.filter"`) — transient for a drain, which stops and
+ * retries the bundle instead of acking it rejected.
  *
  * `store_done` progress events fold into the per-store
  * {@link StoreApplyStats} of the returned {@link ApplySummary}; every event
@@ -27,7 +31,7 @@
 
 import type { Backend, CorpusError, Result } from "../types.js";
 import { err, ok } from "../types.js";
-import { copy, type CopyProgressEvent } from "../copy.js";
+import { copy, type CopyFilter, type CopyProgressEvent } from "../copy.js";
 import type { ApplySummary, StoreApplyStats, VerifiedBundle } from "./types.js";
 
 /**
@@ -46,13 +50,22 @@ export type ApplyBundleOpts = {
 	batch?: boolean;
 	/** Versions per `apply_batch` chunk. Default 100. */
 	batch_size?: number;
+	/**
+	 * Per-candidate copy predicate forwarded to `copy()` (see
+	 * {@link CopyFilter}). When set, `StoreApplyStats.versions_filtered` is
+	 * populated per store; a filter throw/rejection surfaces as `copy()`'s
+	 * `storage_error` (`operation: "copy.filter"`), which stops a
+	 * {@link drain} with no ack — the bundle stays pending.
+	 */
+	filter?: CopyFilter;
 	/** Receives every `copy()` progress event, unchanged. */
 	on_progress?: (event: CopyProgressEvent) => void;
 };
 
-const zero_stats = (): StoreApplyStats => ({
+const zero_stats = (with_filter: boolean): StoreApplyStats => ({
 	versions_copied: 0,
 	versions_skipped: 0,
+	...(with_filter && { versions_filtered: 0 }),
 	observations_copied: 0,
 	observations_skipped: 0,
 });
@@ -103,11 +116,13 @@ export async function apply_bundle(
 		manifest.observations.source_stores.some((store_id) => selected.includes(store_id));
 
 	const stats = new Map<string, StoreApplyStats>();
+	const with_filter = opts.filter !== undefined;
 	const on_progress = (event: CopyProgressEvent): void => {
 		if (event.type === "store_done") {
 			stats.set(event.store_id, {
 				versions_copied: event.versions_copied,
 				versions_skipped: event.versions_skipped,
+				...(with_filter && { versions_filtered: event.versions_filtered ?? 0 }),
 				observations_copied: event.observations?.copied ?? 0,
 				observations_skipped: event.observations?.skipped ?? 0,
 			});
@@ -121,12 +136,13 @@ export async function apply_bundle(
 		...(opts.concurrency !== undefined && { concurrency: opts.concurrency }),
 		...(opts.batch !== undefined && { batch: opts.batch }),
 		...(opts.batch_size !== undefined && { batch_size: opts.batch_size }),
+		...(with_filter && { filter: opts.filter }),
 		on_progress,
 	});
 	if (!summary.ok) return summary;
 
 	for (const store_id of selected) {
-		if (!stats.has(store_id)) stats.set(store_id, zero_stats());
+		if (!stats.has(store_id)) stats.set(store_id, zero_stats(with_filter));
 	}
 	return ok({
 		bundle_id: manifest.bundle_id,

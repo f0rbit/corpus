@@ -68,7 +68,34 @@
  * (`created_after` / `created_before`), so snapshots and their observations
  * select against the same clock. As with snapshots, `copy()` cannot see a
  * failed source `observations.query`; build the source backend with
- * `with_error_tracking()` and check `tracker.errors` afterwards.
+ * `with_error_tracking()` and check `tracker.errors` after `copy()` to
+ * detect them.
+ *
+ * `opts.filter` is an optional {@link CopyFilter} consulted for every
+ * candidate — a source version NOT already present at `dest` — before any
+ * blob transfer. Candidates are visited oldest-first (the reverse of the
+ * newest-first listing), sequentially, per store. The filter receives
+ * `existing`: the destination's latest snapshot in the candidate's entity
+ * group (one `entity_key`, or the store's single unkeyed group — keyed and
+ * unkeyed never share a group), taken first-seen from the destination's own
+ * newest-first listing and advanced by every accepted candidate whose
+ * `created_at` is at or after the current one — so in-run duplicates are
+ * filtered too and `existing` always tracks what `get_latest` would return
+ * after the store's commits. A rejected candidate transfers nothing and
+ * emits `version_skipped` with `reason: "filtered"`, counted in
+ * `versions_filtered` (never `versions_skipped`, which keeps meaning
+ * "already present"); the count keys (`versions_filtered` on the summary
+ * and `store_done`, `filtered` on `observations`) are present ONLY when
+ * `opts.filter` is set — without a filter, all output is byte-identical to
+ * previous versions. The filter runs in `dry_run` too (filters are
+ * read-only by contract). A filter that throws or rejects aborts the store
+ * with `storage_error` (`operation: "copy.filter"`, cause = the thrown
+ * value) — nothing is transferred or committed for that store; via
+ * `apply_bundle`/`drain` this is transient, so the bundle stays pending
+ * and is retried. Observations whose `source.version` was filtered are
+ * skipped and counted in `observations.filtered` (without the drop they
+ * would dangle at the destination); parent links to filtered versions are
+ * not enforced, same as the existing `tags` filter.
  *
  * One consequence: a custom `data_key_fn` layout lands at the
  * destination with the SOURCE's keys, which is where the file backend's
@@ -78,7 +105,8 @@
  * `${store_id}/${content_hash}` layout never collides.
  *
  * Workers-safe: this module imports only `./types.js`, `./result.js`,
- * `./concurrency.js`, `./canonical-json.js`, and `./observations/storage.js`
+ * `./concurrency.js`, `./canonical-json.js`, `./entity-group.js`,
+ * `./backend/errors.js`, and `./observations/storage.js`
  * (plus type-only imports that erase at runtime) — no Node built-ins, no
  * backend implementations — so it's reachable from the main barrel without
  * pulling in anything Workers-unsafe.
@@ -103,8 +131,10 @@ import type { Backend, BatchOp, CorpusError, Result, SnapshotMeta } from "./type
 import type { ObservationsClient } from "./types.js";
 import { ok, err } from "./types.js";
 import { parallel_map } from "./concurrency.js";
-import { pipe } from "./result.js";
+import { pipe, try_catch_async } from "./result.js";
 import { canonical_json } from "./canonical-json.js";
+import { storage_error } from "./backend/errors.js";
+import { entity_group, latest_by_group } from "./entity-group.js";
 import { observation_to_row } from "./observations/storage.js";
 import type { Observation, ObservationQueryOpts } from "./observations/types.js";
 import type { ObservationRow } from "./observations/schema.js";
@@ -124,7 +154,17 @@ import type { ObservationRow } from "./observations/schema.js";
 export type CopyProgressEvent =
 	| { type: "store_start"; store_id: string }
 	| { type: "version_copied"; store_id: string; version: string }
-	| { type: "version_skipped"; store_id: string; version: string }
+	| {
+			type: "version_skipped";
+			store_id: string;
+			version: string;
+			/**
+			 * Why the version was skipped. Present ONLY with `reason: "filtered"`
+			 * — a `CopyOpts.filter` rejection; a plain skip (already present at
+			 * the destination) carries no `reason`.
+			 */
+			reason?: "filtered";
+	  }
 	| { type: "data_copied"; data_key: string; bytes: number }
 	| { type: "data_skipped"; data_key: string }
 	| {
@@ -133,11 +173,62 @@ export type CopyProgressEvent =
 			versions_copied: number;
 			versions_skipped: number;
 			/**
+			 * Versions rejected by `CopyOpts.filter`. Present ONLY when a filter
+			 * is set; absent (not `undefined`) otherwise.
+			 */
+			versions_filtered?: number;
+			/**
 			 * Observation counts for this store. Present ONLY when
 			 * `CopyOpts.observations` is `true`; absent (not `undefined`) otherwise.
 			 */
-			observations?: { copied: number; skipped: number };
+			observations?: { copied: number; skipped: number; filtered?: number };
 	  };
+
+/**
+ * Backends a `CopyFilter` may consult. The same object is passed to every
+ * filter call of one `copy()` run; the filter must not mutate either backend.
+ * @category Types
+ * @group Copy Types
+ */
+export type CopyFilterContext = { source: Backend; dest: Backend };
+
+/**
+ * Per-candidate copy predicate (AD-3). Called for every candidate — a source
+ * version NOT already present at `dest` — oldest-first, sequentially, before
+ * any blob transfer. `existing` is the destination's latest snapshot in the
+ * candidate's entity group (one `entity_key`, or the store's single unkeyed
+ * group), or `undefined` when the destination has nothing in that group yet;
+ * after an accepted candidate `c`, `existing` advances to `c` when
+ * `c.created_at >= existing.created_at`, so in-run duplicates are filtered
+ * too. Return `true` to copy the candidate, `false` to skip it (reported as
+ * `version_skipped` with `reason: "filtered"`, no transfer). Read-only by
+ * contract: the filter runs in `dry_run` too and must not write. A throw or
+ * rejection aborts the store with `storage_error` (`operation:
+ * "copy.filter"`).
+ * @category Types
+ * @group Copy Types
+ */
+export type CopyFilter = (
+	candidate: SnapshotMeta,
+	existing: SnapshotMeta | undefined,
+	ctx: CopyFilterContext,
+) => boolean | Promise<boolean>;
+
+/**
+ * The default `CopyFilter`: copy a candidate only when the destination's
+ * latest snapshot in its entity group has different content — or when the
+ * group is empty. Within one run this collapses in-run duplicates to their
+ * oldest representative per group.
+ * @category Copy
+ * @group Copy
+ *
+ * @example
+ * ```ts
+ * const result = await copy(source, dest, { filter: skip_unchanged })
+ * ```
+ */
+export const skip_unchanged: CopyFilter = (candidate, existing) =>
+	existing === undefined || existing.content_hash !== candidate.content_hash;
 
 /**
  * Options for `copy()`.
@@ -162,6 +253,16 @@ export type CopyOpts = {
 	 * `source.metadata.list`'s `before` — same semantics as `ListOpts.before`.
 	 */
 	before?: Date;
+	/**
+	 * Optional per-candidate predicate (see {@link CopyFilter}). When set,
+	 * every candidate — a source version not already present at `dest` — is
+	 * visited oldest-first, sequentially, before any blob transfer; rejected
+	 * candidates transfer nothing and count in `versions_filtered` (the
+	 * `versions_filtered` / `filtered` count keys are present ONLY when a
+	 * filter is set). The filter runs in `dry_run` too, and observations of
+	 * filtered versions are dropped (counted in `observations.filtered`).
+	 */
+	filter?: CopyFilter;
 	/**
 	 * Also copy each store's observation rows, after that store's snapshot
 	 * metadata commits. Rows go through `dest.apply_batch` as `observation_put`
@@ -217,6 +318,11 @@ export type CopySummary = {
 	stores: string[];
 	versions_copied: number;
 	versions_skipped: number;
+	/**
+	 * Versions rejected by `CopyOpts.filter`. Present ONLY when a filter is
+	 * set; absent (not `undefined`) otherwise.
+	 */
+	versions_filtered?: number;
 	data_objects_copied: number;
 	data_objects_skipped: number;
 	bytes_copied: number;
@@ -225,19 +331,134 @@ export type CopySummary = {
 	 * Observation copy counts across all stores. Present ONLY when
 	 * `CopyOpts.observations` is `true`; absent (not `undefined`) otherwise,
 	 * so consumers spreading the summary (e.g. the CLI's `clone --json`)
-	 * see byte-identical output to previous versions.
+	 * see byte-identical output to previous versions. `filtered` is present
+	 * only when a `CopyOpts.filter` is set as well.
 	 */
-	observations?: { copied: number; skipped: number };
+	observations?: { copied: number; skipped: number; filtered?: number };
 };
 
 type VersionOutcome = { copied: boolean };
 
-type StoreCounts = { copied: number; skipped: number };
+type StoreCounts = { copied: number; skipped: number; filtered_versions?: string[] };
 
 /** Per-call singleflight transfer of one data blob, deduplicated by `data_key`. */
 type DataTransferrer = (data_key: string, size_bytes: number) => Promise<Result<void, CorpusError>>;
 
 const noop_progress = (_event: CopyProgressEvent): void => {};
+
+/**
+ * Partitions a store's newest-first source listing into already-present
+ * versions (each emitting a plain `version_skipped` — metadata presence IS
+ * "already copied", no `reason`) and the candidates the rest of the pipeline
+ * considers, preserving listing order.
+ */
+function partition_by_presence(
+	store_id: string,
+	metas: SnapshotMeta[],
+	dest_versions: Set<string>,
+	emit: (event: CopyProgressEvent) => void,
+): { candidates: SnapshotMeta[]; present: number } {
+	const candidates: SnapshotMeta[] = [];
+	let present = 0;
+	for (const meta of metas) {
+		if (dest_versions.has(meta.version)) {
+			emit({ type: "version_skipped", store_id, version: meta.version });
+			present++;
+		} else {
+			candidates.push(meta);
+		}
+	}
+	return { candidates, present };
+}
+
+/**
+ * Detects a destination listing that failed while LOOKING empty (the listing
+ * signature has no error channel — see `listing.ts`): probes one version
+ * through the error-channelled `metadata.get`. A `get` hit proves the
+ * listing lied (abort, never re-copy everything); any error other than
+ * `not_found` means the backend is broken. A partially-truncated
+ * (non-empty) listing stays undetectable and degrades to idempotent
+ * re-copies of the versions it hid.
+ */
+async function probe_dest_listing(
+	dest: Backend,
+	store_id: string,
+	metas: SnapshotMeta[],
+	dest_versions: Set<string>,
+): Promise<Result<null, CorpusError>> {
+	const first_meta = metas[0];
+	if (dest_versions.size > 0 || first_meta === undefined) return ok(null);
+
+	const probe = await dest.metadata.get(store_id, first_meta.version);
+	if (probe.ok) {
+		return err({
+			kind: "storage_error",
+			operation: "dest.metadata.list",
+			cause: new Error(
+				`copy(): destination listing for store '${store_id}' failed silently — version '${first_meta.version}' exists at dest but was absent from the listing`,
+			),
+		});
+	}
+	if (probe.error.kind !== "not_found") return err(probe.error);
+	return ok(null);
+}
+
+/**
+ * The filter stage (AD-3/AD-6) — runs when `CopyOpts.filter` is set, on both
+ * the batched and the per-version path, BEFORE any blob transfer (nothing is
+ * transferred or committed for the store until it returns).
+ *
+ * Candidates (source versions not already present at `dest`) are visited
+ * oldest-first — the reverse of the newest-first listing — sequentially. For
+ * each candidate the filter receives the destination's latest snapshot in
+ * the candidate's entity group (`entity-group.ts`): first-seen from the
+ * destination's own newest-first listing, then advanced by every accepted
+ * candidate whose `created_at` is at or after the current one. A rejection
+ * emits `version_skipped` with `reason: "filtered"` and transfers nothing; a
+ * filter throw or rejection aborts the store with `storage_error`
+ * (`operation: "copy.filter"`).
+ *
+ * Returns the accepted candidates in source-listing (newest-first) order and
+ * the rejected versions (oldest-first visit order; membership, not order,
+ * is what the observation pass consumes).
+ */
+async function select_candidates(
+	store_id: string,
+	candidates: SnapshotMeta[],
+	dest_metas: SnapshotMeta[],
+	filter: CopyFilter,
+	ctx: CopyFilterContext,
+	emit: (event: CopyProgressEvent) => void,
+): Promise<Result<{ accepted: SnapshotMeta[]; filtered: string[] }, CorpusError>> {
+	const existing_by_group = latest_by_group(dest_metas);
+	const accepted: SnapshotMeta[] = [];
+	const filtered: string[] = [];
+
+	for (let i = candidates.length - 1; i >= 0; i--) {
+		const meta = candidates[i];
+		if (meta === undefined) continue;
+
+		const group = entity_group(meta);
+		const existing = existing_by_group.get(group);
+		const verdict = await try_catch_async(
+			async () => filter(meta, existing, ctx),
+			(cause) => cause,
+		);
+		if (!verdict.ok) return err(storage_error("copy.filter")(verdict.error));
+
+		if (verdict.value) {
+			accepted.push(meta);
+			const current = existing_by_group.get(group);
+			if (current === undefined || meta.created_at >= current.created_at) existing_by_group.set(group, meta);
+		} else {
+			emit({ type: "version_skipped", store_id, version: meta.version, reason: "filtered" });
+			filtered.push(meta.version);
+		}
+	}
+
+	accepted.reverse();
+	return ok({ accepted, filtered });
+}
 
 async function resolve_store_ids(source: Backend, opts: CopyOpts): Promise<Result<string[], CorpusError>> {
 	if (opts.stores) return ok(opts.stores);
@@ -337,6 +558,13 @@ async function copy_version(
 /**
  * Per-version store driver: the existing `parallel_map` loop over
  * `copy_version`, extracted so `copy()` can dispatch between the two paths.
+ *
+ * With `filter` set, the destination is listed ONCE up front (presence set +
+ * latest-per-entity-group map, with the same silent-listing probe the
+ * batched path uses), already-present versions are skipped from that
+ * listing, the filter stage runs over the remaining candidates, and only
+ * accepted metas enter the `copy_version` loop — which still performs its
+ * own `metadata.get` presence check as the final oracle.
  */
 async function copy_store_per_version(
 	dest: Backend,
@@ -346,13 +574,35 @@ async function copy_store_per_version(
 	concurrency: number,
 	on_progress: (event: CopyProgressEvent) => void,
 	transfer_data: DataTransferrer,
+	filter?: CopyFilter,
+	ctx?: CopyFilterContext,
 ): Promise<Result<StoreCounts, CorpusError>> {
 	let copied = 0;
 	let skipped = 0;
 	let aborted: CorpusError | undefined;
 
+	let accepted: SnapshotMeta[] = metas;
+	let filtered_versions: string[] | undefined;
+
+	if (filter !== undefined && ctx !== undefined) {
+		const dest_metas: SnapshotMeta[] = [];
+		for await (const meta of dest.metadata.list(store_id)) dest_metas.push(meta);
+		const dest_versions = new Set(dest_metas.map((meta) => meta.version));
+
+		const probe = await probe_dest_listing(dest, store_id, metas, dest_versions);
+		if (!probe.ok) return err(probe.error);
+
+		const { candidates, present } = partition_by_presence(store_id, metas, dest_versions, on_progress);
+		const selection = await select_candidates(store_id, candidates, dest_metas, filter, ctx, on_progress);
+		if (!selection.ok) return err(selection.error);
+
+		accepted = selection.value.accepted;
+		filtered_versions = selection.value.filtered;
+		skipped = present;
+	}
+
 	await parallel_map(
-		metas,
+		accepted,
 		async (meta) => {
 			if (aborted) return;
 			const result = await copy_version(meta, dest, dry_run, on_progress, transfer_data);
@@ -367,7 +617,7 @@ async function copy_store_per_version(
 	);
 
 	if (aborted) return err(aborted);
-	return ok({ copied, skipped });
+	return ok({ copied, skipped, ...(filtered_versions !== undefined && { filtered_versions }) });
 }
 
 /**
@@ -386,7 +636,9 @@ async function copy_store_per_version(
  * The destination's own event stream is thinner here: built-in backends emit
  * no per-op events from `apply_batch` (unlike `metadata.put`'s `meta_put`).
  * The `on_progress` stream is equivalent, with `version_skipped` events
- * emitted up front before any transfer.
+ * emitted up front before any transfer. With `filter` set, the filter stage
+ * runs after the destination listing and before any transfer, and rejected
+ * candidates never reach the transfer or commit loops.
  */
 async function copy_store_batched(
 	dest: Backend,
@@ -395,6 +647,8 @@ async function copy_store_batched(
 	dry_run: boolean,
 	concurrency: number,
 	batch_size: number,
+	filter: CopyFilter | undefined,
+	ctx: CopyFilterContext | undefined,
 	on_progress: (event: CopyProgressEvent) => void,
 	transfer_data: DataTransferrer,
 ): Promise<Result<StoreCounts, CorpusError>> {
@@ -406,55 +660,38 @@ async function copy_store_batched(
 		});
 	}
 
-	const dest_versions = new Set<string>();
-	for await (const meta of dest.metadata.list(store_id)) dest_versions.add(meta.version);
+	// The dest listing is kept as metas (not just versions) so the filter's
+	// latest-per-entity-group map comes from the same single listing.
+	const dest_metas: SnapshotMeta[] = [];
+	for await (const meta of dest.metadata.list(store_id)) dest_metas.push(meta);
+	const dest_versions = new Set(dest_metas.map((meta) => meta.version));
 
-	// A failed dest listing ENDS the AsyncIterable silently (the listing
-	// signature has no error channel). "Destination looks empty while the
-	// source has versions" is the one detectable total-failure shape: probe
-	// one version through the error-channelled `metadata.get`. A `get` hit
-	// proves the listing lied (abort, never re-copy everything); any error
-	// other than not_found means the backend is broken. A partially-truncated
-	// (non-empty) listing stays undetectable and degrades to idempotent
-	// re-copies of the versions it hid.
-	const first_meta = metas[0];
-	if (dest_versions.size === 0 && first_meta !== undefined) {
-		const probe = await dest.metadata.get(store_id, first_meta.version);
-		if (probe.ok) {
-			return err({
-				kind: "storage_error",
-				operation: "dest.metadata.list",
-				cause: new Error(
-					`copy(): destination listing for store '${store_id}' failed silently — version '${first_meta.version}' exists at dest but was absent from the listing`,
-				),
-			});
-		}
-		if (probe.error.kind !== "not_found") return err(probe.error);
-	}
+	const probe = await probe_dest_listing(dest, store_id, metas, dest_versions);
+	if (!probe.ok) return err(probe.error);
 
-	const missing: SnapshotMeta[] = [];
-	let skipped = 0;
-	for (const meta of metas) {
-		if (dest_versions.has(meta.version)) {
-			on_progress({ type: "version_skipped", store_id, version: meta.version });
-			skipped++;
-		} else {
-			missing.push(meta);
-		}
+	const { candidates, present: skipped } = partition_by_presence(store_id, metas, dest_versions, on_progress);
+
+	let accepted = candidates;
+	let filtered_versions: string[] | undefined;
+	if (filter !== undefined && ctx !== undefined) {
+		const selection = await select_candidates(store_id, candidates, dest_metas, filter, ctx, on_progress);
+		if (!selection.ok) return err(selection.error);
+		accepted = selection.value.accepted;
+		filtered_versions = selection.value.filtered;
 	}
 
 	if (dry_run) {
-		for (const meta of missing) {
+		for (const meta of accepted) {
 			on_progress({ type: "version_copied", store_id, version: meta.version });
 		}
-		return ok({ copied: missing.length, skipped });
+		return ok({ copied: accepted.length, skipped, ...(filtered_versions !== undefined && { filtered_versions }) });
 	}
 
 	let aborted: CorpusError | undefined;
 	const transferred: SnapshotMeta[] = [];
 
 	await parallel_map(
-		missing,
+		accepted,
 		async (meta) => {
 			if (aborted) return;
 			const result = await transfer_data(meta.data_key, meta.size_bytes);
@@ -481,7 +718,7 @@ async function copy_store_batched(
 		copied += chunk.length;
 	}
 
-	return ok({ copied, skipped });
+	return ok({ copied, skipped, ...(filtered_versions !== undefined && { filtered_versions }) });
 }
 
 /**
@@ -494,7 +731,7 @@ type ObservationTargets = {
 	apply_batch: (ops: BatchOp[]) => Promise<Result<void, CorpusError>>;
 };
 
-type ObservationCounts = { copied: number; skipped: number };
+type ObservationCounts = { copied: number; skipped: number; filtered?: number };
 
 /**
  * `CopyOpts.observations: true` preconditions — checked once, before any
@@ -565,6 +802,12 @@ async function collect_observation_map(
  * identical canonical content is skipped; an id present with DIFFERENT
  * content aborts the store with `validation_error` before anything is
  * written (an id conflict between producers must not be silently dropped).
+ *
+ * With `filtered_versions` set (i.e. a `CopyOpts.filter` ran for this
+ * store), rows whose `source.version` was filtered are dropped BEFORE the
+ * presence check and counted in `filtered` — at the destination they would
+ * dangle, pointing at a snapshot that was never copied. `filtered` is
+ * absent (not `undefined`) when no filter ran.
  */
 async function copy_store_observations(
 	targets: ObservationTargets,
@@ -573,6 +816,7 @@ async function copy_store_observations(
 	opts: { tags?: string[]; after?: Date; before?: Date },
 	dry_run: boolean,
 	batch_size: number,
+	filtered_versions?: ReadonlySet<string>,
 ): Promise<Result<ObservationCounts, CorpusError>> {
 	const query: ObservationQueryOpts = {
 		source_store: store_id,
@@ -589,7 +833,12 @@ async function copy_store_observations(
 
 	const queued: ObservationRow[] = [];
 	let skipped = 0;
+	let filtered = 0;
 	for (const obs of source_rows) {
+		if (filtered_versions !== undefined && filtered_versions.has(obs.source.version)) {
+			filtered++;
+			continue;
+		}
 		const row = observation_to_row(obs);
 		const canon = canonical_json(row);
 		if (!canon.ok) return err(canon.error);
@@ -618,7 +867,7 @@ async function copy_store_observations(
 		}
 	}
 
-	return ok({ copied: queued.length, skipped });
+	return ok({ copied: queued.length, skipped, ...(filtered_versions !== undefined && { filtered }) });
 }
 
 /**
@@ -650,7 +899,7 @@ async function copy_store_observations(
  *
  * @param source - Backend to read snapshots from
  * @param dest - Backend to write snapshots to
- * @param opts - Store/tag/created-at filters, dry-run, concurrency, batching, observations, progress callback
+ * @param opts - Store/tag/created-at filters, per-candidate `filter`, dry-run, concurrency, batching, observations, progress callback
  * @returns A `CopySummary` on success, or the first `CorpusError` encountered
  *
  * @example
@@ -684,6 +933,8 @@ export async function copy(
 	const concurrency = opts.concurrency ?? 4;
 	const batch_size = opts.batch_size ?? 100;
 	const use_batch = (opts.batch ?? true) && dest.apply_batch !== undefined;
+	const filter = opts.filter;
+	const filter_ctx: CopyFilterContext | undefined = filter !== undefined ? { source, dest } : undefined;
 	const on_progress = opts.on_progress ?? noop_progress;
 	const list_opts = {
 		...(opts.tags !== undefined && { tags: opts.tags }),
@@ -711,6 +962,8 @@ export async function copy(
 
 	let versions_copied = 0;
 	let versions_skipped = 0;
+	let versions_filtered_total = 0;
+	let observations_filtered_total = 0;
 
 	for (const store_id of store_ids) {
 		emit({ type: "store_start", store_id });
@@ -719,21 +972,53 @@ export async function copy(
 		for await (const meta of source.metadata.list(store_id, list_opts)) metas.push(meta);
 
 		const store_result = use_batch
-			? await copy_store_batched(dest, store_id, metas, dry_run, concurrency, batch_size, emit, transfer_data)
-			: await copy_store_per_version(dest, store_id, metas, dry_run, concurrency, emit, transfer_data);
+			? await copy_store_batched(
+					dest,
+					store_id,
+					metas,
+					dry_run,
+					concurrency,
+					batch_size,
+					filter,
+					filter_ctx,
+					emit,
+					transfer_data,
+				)
+			: await copy_store_per_version(
+					dest,
+					store_id,
+					metas,
+					dry_run,
+					concurrency,
+					emit,
+					transfer_data,
+					filter,
+					filter_ctx,
+				);
 
 		if (!store_result.ok) return err(store_result.error);
 
 		versions_copied += store_result.value.copied;
 		versions_skipped += store_result.value.skipped;
+		const filtered_versions = store_result.value.filtered_versions;
+		if (filtered_versions !== undefined) versions_filtered_total += filtered_versions.length;
 
 		let observation_counts: ObservationCounts | undefined;
 		if (targets) {
-			const observations_result = await copy_store_observations(targets, store_id, metas, opts, dry_run, batch_size);
+			const observations_result = await copy_store_observations(
+				targets,
+				store_id,
+				metas,
+				opts,
+				dry_run,
+				batch_size,
+				filter !== undefined ? new Set(filtered_versions ?? []) : undefined,
+			);
 			if (!observations_result.ok) return err(observations_result.error);
 			observation_counts = observations_result.value;
 			observations_copied_total += observation_counts.copied;
 			observations_skipped_total += observation_counts.skipped;
+			if (observation_counts.filtered !== undefined) observations_filtered_total += observation_counts.filtered;
 		}
 
 		emit({
@@ -741,6 +1026,7 @@ export async function copy(
 			store_id,
 			versions_copied: store_result.value.copied,
 			versions_skipped: store_result.value.skipped,
+			...(filter !== undefined && { versions_filtered: filtered_versions?.length ?? 0 }),
 			...(observation_counts && { observations: observation_counts }),
 		});
 	}
@@ -749,12 +1035,17 @@ export async function copy(
 		stores: store_ids,
 		versions_copied,
 		versions_skipped,
+		...(filter !== undefined && { versions_filtered: versions_filtered_total }),
 		data_objects_copied,
 		data_objects_skipped,
 		bytes_copied,
 		dry_run,
 		...(want_observations && {
-			observations: { copied: observations_copied_total, skipped: observations_skipped_total },
+			observations: {
+				copied: observations_copied_total,
+				skipped: observations_skipped_total,
+				...(filter !== undefined && { filtered: observations_filtered_total }),
+			},
 		}),
 	});
 }
