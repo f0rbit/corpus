@@ -1,0 +1,136 @@
+---
+title: Gc
+description: gc() — metadata-driven version garbage collection with retention, protection, and refcounted blob deletion.
+---
+
+`gc(backend, opts)` deletes old version metadata for the explicitly selected `opts.stores` — keeping the newest `keep_latest` versions per **entity group**, everything newer than `keep_newer_than`, and every version that protection keeps — then frees each deleted version's data blob, but only after a second full scan proves no surviving snapshot anywhere on the backend still references it. Metadata always commits **before** blobs, so a crash leaks unreferenced blobs and never leaves dangling metadata.
+
+The module is Workers-safe (no Node built-ins) and works on every built-in backend.
+
+```typescript
+import { gc, with_error_tracking } from "@f0rbit/corpus";
+import { create_file_backend } from "@f0rbit/corpus/file";
+
+const { on_event, tracker } = with_error_tracking();
+const backend = create_file_backend({ base_path: "./data", on_event });
+
+const result = await gc(backend, {
+  stores: ["hansard"],
+  tracker,
+  keep_latest: 3,
+  keep_newer_than: new Date(Date.now() - 7 * 24 * 3600 * 1000),
+  on_progress: (event) => {
+    if (event.type === "store_committed") console.log(`committed ${event.store_id}`);
+  },
+});
+
+if (result.ok) {
+  console.log(`freed ${result.value.bytes_freed} bytes across ${result.value.stores.length} stores`);
+}
+```
+
+The run is idempotent: re-running `gc()` with the same options deletes nothing further (metadata presence already resolved the first run).
+
+## Safety model
+
+Getting deletion wrong is the only way corpus can lose data, so gc is built around four mechanisms, in the order the run applies them:
+
+1. **A required `tracker`.** Listing surfaces end *silently* on failure (the signature has no error channel), and a truncated scan under-counts references — under-counting means deleting live blobs. Every listing gc performs goes through `collect_listing(opts.tracker, …)`, and any tracked error **aborts the run before the next destructive step**. The `tracker` must be the one from `with_error_tracking()` wired into the backend's `on_event` — that pairing cannot be verified at runtime, so it is typed as required and documented loudly here. Without store enumeration (`metadata.list_stores`), the global reference scan is impossible and gc returns `invalid_config`.
+2. **Explicit, non-empty `stores`.** There is no implicit all-store gc: retention only ever selects stores you named (so `version-set` and `pipeline-template` stores are protected by omission), while the reference scan still spans **every** store on the backend.
+3. **Metadata before blobs.** Version metadata — plus, under `observations: "cascade"`, each deleted version's observation rows, committed in the **same** `apply_batch` chunk as their version's `meta_delete` (on the sequential path the observation is deleted *before* its version's metadata) — is committed first. A crash therefore leaks unreferenced blobs, never dangles metadata. Recovering leaked blobs is the deferred orphan sweep.
+4. **Rescan before blob delete.** After the metadata commits, **all** stores are re-listed (through the same tracker) and only blob keys the rescan proves unreferenced are deleted. This closes the "reference added during gc" window for every writer whose metadata landed before the rescan. A `not_found` during blob delete is an already-deleted blob (built-in data deletes are idempotent); any other failure is returned — after the metadata is already gone, i.e. a leak, not a dangle.
+
+### The residual race, and the self-heal
+
+A deduplicating `put` whose `find_by_hash` found a version gc is deleting, and whose metadata lands **after gc's rescan but before the blob delete**, ends up pointing at a deleted blob. The window is one metadata round trip per deduplicating put.
+
+Two mitigations ship together:
+
+- **Pause writers to the selected stores** for the duration of the run, or accept the window.
+- `corpus.put`'s **dedup self-heal** repairs it on the next put of the same content: a dedup hit probes `data.exists` on the shared key and re-uploads the bytes when they are missing. The raced version stays broken until then, but the same content written again heals itself.
+
+## Retention and protection
+
+Versions survive when **any** of these holds; whatever survives deletion is the complement:
+
+| Keep rule | Applies to | Detail |
+| --- | --- | --- |
+| Retention | selected stores | First `keep_latest` versions per entity group (one `entity_key`, or the store's single unkeyed group — keyed and unkeyed never mix) in the backend's newest-first listing order, plus every version with `created_at >= keep_newer_than`. Keep rules **union**. `keep_latest` is an integer >= 1 (default 1); a lower value is `invalid_config`, so retention never empties a group. |
+| Non-selected store | every store | Every version of every store NOT named in `opts.stores` survives — but it still counts as a reference in the rescan. |
+| Observations | whole backend | See [Observation policy](#observation-policy). |
+| `protect` hook | selected stores | See [The protect hook](#the-protect-hook). |
+| Parents | whole backend, transitive | A version named in the `parents` of **any** surviving version — any store — survives too, computed transitively to a fixpoint. This is what keeps a `version-set` promote chain intact under `keep_latest: 1`. |
+
+Blob candidates are the `data_key`s of deleted versions, attributed (for per-store stats) to the **first** store in `opts.stores` order whose deleted version referenced the key — a shared key is counted once, there.
+
+### Observation policy
+
+`observations` selects how observation rows interact with deletion:
+
+- **`"protect"` (default)** — any version an observation's `source` **or** `derived_from` points at survives. Provenance is never silently cut.
+- **`"cascade"`** — additionally deletes the observation rows whose `source` is a deleted version. Their `derived_from` pointers **still protect** the named versions, and the summary gains `observations_deleted`.
+
+### The protect hook
+
+`opts.protect(meta)` is an extra keep hook, **consulted only for deletion candidates** — retention-kept versions never reach it. Return `true` to keep the version. A throw or rejection aborts the whole run with `storage_error` (`operation: "gc.protect"`, cause = the thrown value) — **nothing has been deleted yet**.
+
+For consumer-defined protection that the library cannot see (e.g. version-set manifest `*_ref` strings are consumer-defined, so they are never parsed automatically), name the versions in `protect`.
+
+## `GcOpts`
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `stores` | `readonly [string, ...string[]]` | **Required.** Store ids whose version metadata may be deleted. Non-empty; duplicates are collapsed keeping order. There is no all-store shorthand. |
+| `tracker` | `ErrorTracker` | **Required.** The `with_error_tracking()` tracker wired into the backend's `on_event` — see [Safety model](#safety-model). |
+| `keep_latest?` | `number` | Newest versions to keep per entity group. Integer >= 1. Default 1. |
+| `keep_newer_than?` | `Date` | Additionally keep every version with `created_at >= keep_newer_than` (inclusive). |
+| `protect?` | `(meta: SnapshotMeta) => boolean \| Promise<boolean>` | Extra keep hook for deletion candidates — see [The protect hook](#the-protect-hook). |
+| `observations?` | `"protect" \| "cascade"` | Observation policy. Default `"protect"` — see [Observation policy](#observation-policy). |
+| `dry_run?` | `boolean` | Plan only: no metadata, observation, or data call is made, and neither `store_committed` nor `blobs_deleted` events fire. Version counts are exact; blob counts are plan-time, an upper bound on what a real run frees (the real run rechecks references after the metadata deletes and keeps any blob a survivor still references). Default `false`. |
+| `batch?` | `boolean` | Use `apply_batch` when the backend has it. Default `true`. |
+| `batch_size?` | `number` | Versions per `apply_batch` chunk. Integer >= 1. Default 1000 (`meta_delete` binds two parameters, far under D1's per-statement limits, and the file backend rewrites `_meta.json` once per chunk). |
+| `concurrency?` | `number` | Concurrent blob deletes. Integer >= 1. Default 4. |
+| `on_progress?` | `(event: GcProgressEvent) => void` | The only progress channel — see [Progress events](#progress-events). |
+
+## Progress events
+
+`GcProgressEvent`:
+
+- `{ type: "store_planned", store_id, versions_deleted, versions_kept }` — one per selected store, after planning (fires in `dry_run` too).
+- `{ type: "store_committed", store_id, versions_deleted }` — after that store's metadata commits. **Never fires in `dry_run`.**
+- `{ type: "blobs_deleted", blobs_deleted, bytes_freed }` — after the rescan and the blob deletes. **Never fires in `dry_run`.**
+
+## `GcSummary`
+
+```typescript
+type GcSummary = {
+  stores: string[];
+  dry_run: boolean;
+  versions_deleted: number;
+  versions_kept: number;
+  blobs_deleted: number;
+  bytes_freed: number;
+  per_store: Record<string, GcStoreStats>;
+  observations_deleted?: number;
+};
+```
+
+`GcStoreStats` is `{ versions_deleted, versions_kept, blobs_deleted, bytes_freed }`. `observations_deleted` is present **only when** `observations` is `"cascade"` (absent, not `undefined`, otherwise). In `dry_run`, `blobs_deleted` / `bytes_freed` are plan-time counts (an upper bound; a dry summary is not guaranteed to equal the real run's blob counts); in a real run they are rescan-verified.
+
+## Batching
+
+`batch` defaults to `true` when the backend has `apply_batch`; metadata deletes commit in `batch_size` chunks per store, each chunk carrying a version's `meta_delete` **and** its cascaded `observation_delete` ops together so the pair is atomic. On the sequential path (no `apply_batch` — the remote backend) the observation is deleted before its version's metadata, and the run is re-runnable.
+
+- **Layered backends:** batched deletes reach only the bottom write layer (cache layers are never updated by any delete path). Pass `batch: false` to fan `metadata.delete` out per version.
+- A failed metadata commit stops the run **before** the rescan — blobs are never touched after a failed metadata commit.
+
+## Workers
+
+A large gc run enumerates every store twice and deletes one blob per object — an easy way to blow a Worker's subrequest limit. Two options:
+
+- **Run gc from a laptop** against the same D1 + R2 deployment via the `@f0rbit/corpus/remote` entry point (the same backend the CLI's `clone remote` uses — see [CLI → Configuration](/corpus/cli/configuration/)) — no Worker involved.
+- **Chunk `opts.stores`** across scheduled jobs so each invocation stays under the limit.
+
+## After gc: re-ships resurrect
+
+`copy()` and `apply_bundle` treat "version id absent at dest" as "missing" — so replaying an old bundle (or re-running a `copy()` from a replica) **resurrects** versions gc deleted, unless a filter rejects them. See [Bundles → Stopping re-ships](/corpus/guides/bundles/#stopping-re-ships) for the newer-than filter recipe.

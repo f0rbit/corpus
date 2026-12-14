@@ -102,6 +102,10 @@ export default defineConfig({
           slug: 'api/copy',
         },
         {
+          label: 'Gc',
+          slug: 'api/gc',
+        },
+        {
           label: 'Bundle',
           slug: 'api/bundle',
         },

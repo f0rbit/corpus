@@ -89,6 +89,28 @@ for await (const obs of corpus.observations.query({ type: 'price', entity_key })
 
 Snapshots written without an `entity_key` have no key: `get_latest`, `list`, `if_changed` and `is_stale` use the whole store exactly as in 0.8.x. A keyed filter never matches an unkeyed snapshot. You can adopt entity keys per store, or even mid-history.
 
+## Retention
+
+An entity store fed by a recurring producer grows without bound. `gc()` keeps the newest `keep_latest` versions **per entity group** — one `entity_key`, or the store's single unkeyed group; keyed and unkeyed never mix — plus everything newer than `keep_newer_than`, and frees the blobs only after a second full scan proves nothing on the backend references them.
+
+```typescript
+import { gc, with_error_tracking } from '@f0rbit/corpus'
+
+const { on_event, tracker } = with_error_tracking()
+const backend = create_file_backend({ base_path: './data', on_event })
+
+const result = await gc(backend, {
+  stores: ['pages'],
+  tracker,
+  keep_latest: 3,
+  keep_newer_than: new Date(Date.now() - 7 * 24 * 3600 * 1000),
+})
+```
+
+On top of retention, a version survives when an observation references it (`source` — or `derived_from` under the default `protect` policy), when a custom `protect(meta)` hook returns `true`, or when it is named in the `parents` of any surviving version in any store (transitive). The reference scan spans **all** stores, so a parent in `pages_raw` keeps a version in `pages` alive.
+
+Before running gc against a live store, either pause writers to it or accept the one-round-trip race window per deduplicating put — a concurrent `put` racing the blob delete is healed automatically by the next put of the same content. Use `dry_run: true` first to see what would go. Full semantics, the crash/race model and the layered/Workers notes live in the [Gc reference](/corpus/api/gc/).
+
 ## Inspecting from the CLI
 
 ```bash

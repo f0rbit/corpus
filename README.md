@@ -71,6 +71,28 @@ const opened = await open_bundle("./inbox/bundle", {
 
 Transports (`create_local_spool_transport` Maildir-style spool, `create_memory_transport`) and the `drain` importer loop — verify, apply, project, ack, and re-delivery-safe by construction — round out the entry point. See the [bundles guide](https://f0rbit.github.io/corpus/guides/bundles/) and the [bundle](https://f0rbit.github.io/corpus/api/bundle/) / [copy](https://f0rbit.github.io/corpus/api/copy/) API references.
 
+## copy filters & retention
+
+Producers that re-ship on every poll grow a store without bound. Two mechanisms (0.12.0) solve the two halves:
+
+- **`filter` on `copy()` / `apply_bundle` / `drain`** — an optional per-candidate predicate that skips a source version before any blob transfer, with the destination's latest version for the candidate's entity as the second argument. `skip_unchanged` ships as a built-in "same content ⇒ skip" filter.
+- **`gc(backend, opts)`** — keeps the newest N versions per entity, protects observation-referenced, hook-protected and parent-linked versions, deletes metadata before blobs, and frees blobs only when a rescan proves them unreferenced. Requires a `with_error_tracking()` tracker so a failed listing can never under-count references.
+
+```typescript
+import { copy, gc, skip_unchanged, with_error_tracking } from "@f0rbit/corpus";
+import { create_file_backend } from "@f0rbit/corpus/file";
+
+// stop redundant re-ships at ingest
+await copy(source, dest, { filter: skip_unchanged });
+
+// reclaim the history already written
+const { on_event, tracker } = with_error_tracking();
+const backend = create_file_backend({ base_path: "./data", on_event });
+const summary = await gc(backend, { stores: ["docs"], tracker, keep_latest: 3 });
+```
+
+See the [copy](https://f0rbit.github.io/corpus/api/copy/) and [gc](https://f0rbit.github.io/corpus/api/gc/) API references.
+
 ## zod compatibility
 
 corpus supports **zod 3.25 or newer** (tested on 3.25.76 and 4.x). Two details make this work:
@@ -133,6 +155,6 @@ If you're building a package with types you want to test via property-based test
 
 ## todo
 
-- [ ] implement garbage collection for orphaned data blobs (especially r2 objects orphaned by aborted cross-store transactions — see `.plans/cross-store-atomic.md`)
+- [ ] orphan blob sweep (DataClient listing + grace period) — recovers gc crash leaks, aborted-tx R2 orphans, interrupted copies
 - [ ] graduation: `f0rbit/no-ambient-effects` warns (32, @f0rbit/lint 0.3.0) — `generate_version`/`generate_observation_id`'s clock/rng reads and `corpus.ts`/`observations/storage.ts`'s inline `new Date()` timestamps sit in general-purpose modules, not dedicated provider files, so `ambient_effect_files` would over-suppress; revisit as a real clock/rng-injection refactor if it becomes a testing pain point (see the backend-equivalence suite's existing Date-precision special-casing; context in AGENTS.md's linting section)
 - [ ] graduation: `f0rbit/prefer-pipe` warns (7, @f0rbit/lint 0.3.0) — all inside `corpus.transaction(async (tx) => ...)` test bodies that thread 2-3 prior Result values into a later step; `pipe()`'s single-threaded chain doesn't compose cleanly for that shape without nesting. Revisit if result.ts grows a multi-value combinator (context in AGENTS.md's linting section)
