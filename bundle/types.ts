@@ -53,6 +53,11 @@ export type BuiltBundle<M> = {
 export type StoreApplyStats = {
 	versions_copied: number;
 	versions_skipped: number;
+	/**
+	 * Versions rejected by the apply's `filter`. Present ONLY when a filter
+	 * was supplied to `apply_bundle`; absent (not `undefined`) otherwise.
+	 */
+	versions_filtered?: number;
 	observations_copied: number;
 	observations_skipped: number;
 };

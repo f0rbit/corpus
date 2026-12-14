@@ -112,7 +112,9 @@ apply_bundle(bundle: VerifiedBundle<unknown>, dest: Backend, opts?: ApplyBundleO
 
 Copy the verified bundle into `dest` through `copy()`. Selection is the sorted union of manifest store keys and `observations.source_stores` (annotation-only stores included), narrowed to `opts.stores` when given. `observations: true` reaches `copy()` only when the manifest carries observations touching a selected store — snapshot-only bundles apply to destinations without `apply_batch`.
 
-`ApplyBundleOpts`: `stores?` (subset; a stray id is `invalid_config`), `concurrency?` (default 4), `batch?` (force per-version path with `false`; default true), `batch_size?` (versions per `apply_batch` chunk; default 100), `on_progress?` (receives every `copy()` progress event unchanged).
+`ApplyBundleOpts`: `stores?` (subset; a stray id is `invalid_config`), `concurrency?` (default 4), `batch?` (force per-version path with `false`; default true), `batch_size?` (versions per `apply_batch` chunk; default 100), `filter?` (per-candidate `CopyFilter` forwarded to `copy()` unchanged — see [Filtering](/corpus/api/copy/#filtering); populates `StoreApplyStats.versions_filtered` per store), `on_progress?` (receives every `copy()` progress event unchanged).
+
+Note the bundle itself was fully verified by `open_bundle` before `apply_bundle` runs — verification precedes apply — so a filter only selects what gets written; it can never weaken what was verified. A filter that throws or rejects surfaces as `copy()`'s `storage_error` (`operation: "copy.filter"`), which is transient for a `drain`: the bundle stays pending and is retried, never acked rejected.
 
 Errors: `invalid_config`, any `copy()` error. See [Copy](/corpus/api/copy/).
 
@@ -120,10 +122,10 @@ Errors: `invalid_config`, any `copy()` error. See [Copy](/corpus/api/copy/).
 
 ```typescript
 type ApplySummary = { bundle_id: string; stores: Record<string, StoreApplyStats>; data_objects_copied: number; bytes_copied: number };
-type StoreApplyStats = { versions_copied: number; versions_skipped: number; observations_copied: number; observations_skipped: number };
+type StoreApplyStats = { versions_copied: number; versions_skipped: number; versions_filtered?: number; observations_copied: number; observations_skipped: number };
 ```
 
-`bytes_copied` counts literal stored bytes (post-encode) across every store. A selected store producing no `store_done` reports zeros.
+`bytes_copied` counts literal stored bytes (post-encode) across every store. A selected store producing no `store_done` reports zeros. `versions_filtered` is present only when a `filter` was supplied to `apply_bundle` — absent (not `undefined`) otherwise, mirroring `CopySummary`.
 
 ## Transport
 
@@ -202,7 +204,7 @@ drain<M, E = never>(transport: BundleTransport, dest: Backend, opts: DrainOpts<M
 
 The importer loop. For each pending ref in `list_pending` order: `locate` → `open_bundle` → `apply_bundle` → `on_applied` → `ack(done)`. A `bundle_rejected` verification error acks `rejected` (reason + message) and the loop continues; **any other error kind stops the drain with no ack** — the bundle stays pending and is retried, so `on_applied` must be idempotent. `limit` (integer ≥ 1) bounds the number of bundles processed; an invalid `limit` is `invalid_config` before the transport is touched.
 
-`DrainOpts<M, E>`: `open` (forwarded to every `open_bundle`), `apply?` (`ApplyBundleOpts` without `stores` — a drain applies whole bundles), `on_applied?` (`(bundle: VerifiedBundle<M>, summary: ApplySummary) => Promise<Result<void, E>>`), `limit?`.
+`DrainOpts<M, E>`: `open` (forwarded to every `open_bundle`), `apply?` (`ApplyBundleOpts` without `stores` — a drain applies whole bundles; its `filter` forwards to `copy()` inside `apply_bundle`), `on_applied?` (`(bundle: VerifiedBundle<M>, summary: ApplySummary) => Promise<Result<void, E>>`), `limit?`. A filter throw/rejection surfaces as `copy()`'s `storage_error` (`operation: "copy.filter"`) — **not** a `bundle_rejected`, so the drain stops with no ack and the bundle stays pending for a later retry.
 
 `DrainSummary`: `{ applied: { ref, summary }[]; rejected: { ref, reason, message }[] }` — both in processing order. (Internally the loop classifies errors with `rejection_of`, exhaustive over `CorpusError`: only `bundle_rejected` retires a bundle.)
 

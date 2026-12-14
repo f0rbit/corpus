@@ -16,6 +16,9 @@ export const manifest = {
 		"tests/integration/copy.test.ts",
 		"tests/unit/testing-walker.test.ts",
 		"tests/integration/layered-backend.test.ts",
+		"tests/integration/gc.test.ts",
+		"tests/integration/gc-safety.test.ts",
+		"tests/integration/put-dedup-heal.test.ts",
 	],
 	new_tests: [
 		contract,
@@ -28,6 +31,9 @@ export const manifest = {
 		"tests/integration/copy.test.ts",
 		"tests/unit/testing-walker.test.ts",
 		"tests/integration/layered-backend.test.ts",
+		"tests/integration/gc.test.ts",
+		"tests/integration/gc-safety.test.ts",
+		"tests/integration/put-dedup-heal.test.ts",
 		"tests/integration/observations-id.test.ts",
 		"tests/unit/cli-main.test.ts",
 		"tests/integration/schema-drift.test.ts",
@@ -204,6 +210,68 @@ export const manifest = {
 			find: "if (store_meta.value.size > 0) ids.push(store_id);",
 			replace: "ids.push(store_id);",
 			guards: "file list_stores omits stores with no remaining metas (delete leaves an empty _meta.json)",
+		},
+		{
+			id: "guards/gc-parent-fixpoint-dropped",
+			file: "gc.ts",
+			find: "if (scan_state.by_id.has(pid) && !survivors.has(pid)) {",
+			replace: "if (false) {",
+			guards: "a parent named by a survivor survives transitively (the parents fixpoint)",
+		},
+		{
+			id: "guards/gc-rescan-uses-plan-time-refcounts",
+			file: "gc.ts",
+			find: "const referenced = await rescan_refcounts(backend, opts.tracker);\n\tif (!referenced.ok) return err(referenced.error);",
+			replace:
+				"const referenced = ok(new Set<string>([...scan_state.value.metas_by_store.values()].flat().filter((m) => !(planned.value.deleted_by_store.get(m.store_id) ?? []).includes(m)).map((m) => m.data_key)));",
+			guards:
+				"the post-commit rescan sees survivors written after the plan (a blob a new version now references is kept)",
+		},
+		{
+			id: "guards/gc-scan-ignores-tracker",
+			file: "gc.ts",
+			find: "const metas_by_store = await list_all_metas(backend, tracker);\n\tif (!metas_by_store.ok) return err(metas_by_store.error);\n\n\tconst by_id",
+			replace:
+				"const metas_by_store = await list_all_metas(backend, { errors: [] });\n\tif (!metas_by_store.ok) return err(metas_by_store.error);\n\n\tconst by_id",
+			guards: "a tracked listing error during the initial scan aborts gc before anything is deleted",
+		},
+		{
+			id: "guards/gc-rescan-ignores-tracker",
+			file: "gc.ts",
+			find: "const metas_by_store = await list_all_metas(backend, tracker);\n\tif (!metas_by_store.ok) return err(metas_by_store.error);\n\n\tconst referenced",
+			replace:
+				"const metas_by_store = await list_all_metas(backend, { errors: [] });\n\tif (!metas_by_store.ok) return err(metas_by_store.error);\n\n\tconst referenced",
+			guards: "a tracked listing error during the rescan aborts gc before the first blob delete",
+		},
+		{
+			id: "guards/gc-blobs-before-metadata",
+			file: "gc.ts",
+			find: "const committed = await commit_metadata(backend, planned.value, validated.value, emit_progress);\n\tif (!committed.ok) return err(committed.error);\n\n\tconst referenced = await rescan_refcounts(backend, opts.tracker);\n\tif (!referenced.ok) return err(referenced.error);\n\n\tconst deleted_keys = await delete_blobs(backend, planned.value, referenced.value, validated.value.concurrency);\n\tif (!deleted_keys.ok) return err(deleted_keys.error);",
+			replace:
+				"const deleted_keys = await delete_blobs(backend, planned.value, new Set<string>(), validated.value.concurrency);\n\tif (!deleted_keys.ok) return err(deleted_keys.error);\n\n\tconst committed = await commit_metadata(backend, planned.value, validated.value, emit_progress);\n\tif (!committed.ok) return err(committed.error);",
+			guards: "metadata commits before any blob delete (a failed metadata commit leaves every blob in place)",
+		},
+		{
+			id: "guards/gc-protect-throw-swallowed",
+			file: "gc.ts",
+			find: "if (!verdict.ok) return err(verdict.error);\n\t\t\t\tif (verdict.value) hook_kept.add(id);",
+			replace: "if (!verdict.ok) continue;\n\t\t\t\tif (verdict.value) hook_kept.add(id);",
+			guards:
+				"a throwing protect hook aborts gc with storage_error and deletes nothing (never treated as 'not protected')",
+		},
+		{
+			id: "guards/gc-put-self-heal-exists-check-removed",
+			file: "corpus.ts",
+			find: "const blob_exists = await backend.data.exists(data_key);",
+			replace: "const blob_exists = true;",
+			guards: "a deduplicating put re-uploads a missing shared blob (the gc race repair path)",
+		},
+		{
+			id: "guards/gc-healed-key-compensated-away",
+			file: "corpus.ts",
+			find: "if (healed_keys.has(op.data_key)) return ok(undefined);",
+			replace: "",
+			guards: "an aborted sequential-fallback tx never deletes a data key the self-heal re-uploaded",
 		},
 	],
 } satisfies MutationManifest;
