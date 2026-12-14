@@ -10,6 +10,14 @@ export {
 	type CopySummary,
 } from "./copy.js";
 export { with_error_tracking, collect_listing, type ErrorTracker } from "./listing.js";
+export {
+	gc,
+	type GcOpts,
+	type GcObservationPolicy,
+	type GcProgressEvent,
+	type GcStoreStats,
+	type GcSummary,
+} from "./gc.js";
 
 export { define_config, type CorpusCliConfig } from "./cli/config-schema.js";
 

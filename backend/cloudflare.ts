@@ -155,9 +155,10 @@ export function create_cloudflare_backend(config: CloudflareBackendConfig): Back
 	 *
 	 * On R2 failure we abort before touching D1 — no partial metadata. R2
 	 * objects already written remain as orphans. On D1 batch failure after
-	 * all R2 writes succeeded, the R2 objects are also orphans. A follow-up
-	 * `corpus.gc()` cleans them up by listing R2 objects not referenced by
-	 * any live `data_key` in D1 — out of scope here, tracked in README.
+	 * all R2 writes succeeded, the R2 objects are also orphans. A future
+	 * orphan sweep (a `DataClient.list` primitive plus a grace period —
+	 * README todo) cleans them up by listing R2 objects not referenced by
+	 * any live `data_key` in D1 — out of scope here.
 	 *
 	 * Statement builders (`meta_insert_stmt`, etc.) come from
 	 * `backend/drizzle-storage.ts` — the same ones `create_drizzle_snapshot_metadata`
