@@ -7338,6 +7338,7 @@ An entity store fed by a recurring producer grows without bound. `gc()` keeps th
 
 ```typescript
 import { gc, with_error_tracking } from '@f0rbit/corpus'
+import { create_file_backend } from '@f0rbit/corpus/file'
 
 const { on_event, tracker } = with_error_tracking()
 const backend = create_file_backend({ base_path: './data', on_event })

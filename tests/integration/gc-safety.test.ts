@@ -36,7 +36,7 @@ import { create_layered_backend } from "../../backend/layered.js";
 import { create_corpus, define_store, json_codec } from "../../index.js";
 import { storage_error } from "../../backend/errors.js";
 import { define_observation_type } from "../../observations/index.js";
-import { err, type Backend, type SnapshotMeta } from "../../types.js";
+import { err, type Backend, type CorpusEvent, type SnapshotMeta } from "../../types.js";
 
 const item_schema = z.object({ id: z.string(), value: z.number() });
 type Item = z.infer<typeof item_schema>;
@@ -74,6 +74,16 @@ const collect_metas = async (backend: Backend, store_id: string): Promise<Snapsh
 };
 
 const at = (hour: number): Date => new Date(Date.UTC(2024, 0, 1, hour));
+
+/** An empty listing that reports a storage failure through the tracker's error channel, like a truncated backend listing. */
+const ends_with_error = (on_event: (event: CorpusEvent) => void, operation: string): AsyncIterable<never> => ({
+	[Symbol.asyncIterator]: () => ({
+		next: () => {
+			on_event({ type: "error", error: storage_error(operation)(new Error("truncated listing")) });
+			return Promise.resolve({ done: true, value: undefined });
+		},
+	}),
+});
 
 type Recorder = { calls: string[] };
 
@@ -358,11 +368,7 @@ describe("gc safety (fault injection)", () => {
 					return base_list_stores();
 				},
 				list: (store_id, opts) =>
-					truncate
-						? (async function* () {
-								on_event({ type: "error", error: storage_error("metadata.list")(new Error("truncated listing")) });
-							})()
-						: base.metadata.list(store_id, opts),
+					truncate ? ends_with_error(on_event, "metadata.list") : base.metadata.list(store_id, opts),
 			},
 		};
 
@@ -385,10 +391,7 @@ describe("gc safety (fault injection)", () => {
 			...base,
 			observations: {
 				...observations,
-				query: () =>
-					(async function* () {
-						on_event({ type: "error", error: storage_error("observations.query_rows")(new Error("truncated")) });
-					})(),
+				query: () => ends_with_error(on_event, "observations.query_rows"),
 			},
 		};
 
