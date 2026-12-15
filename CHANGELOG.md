@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.12.1
+
+### Fixed
+
+- Piped CLI output (`corpus cat --raw | ...`, `corpus cat | jq`) was truncated at a 128 KB boundary with exit 0 on large objects: the CLI exited before stdout drained. It now drains stdout before exiting; a reader that closes early (`| head -c 10`) makes the CLI exit 1 quietly (no stack trace).
+
 ## 0.12.0
 
 Closes #72, #73.
