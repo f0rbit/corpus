@@ -14,9 +14,17 @@ import { binary_codec, create_corpus, define_store, json_codec } from "../../ind
 import { create_file_backend } from "../../file.js";
 import { make_tmp_dir, remove_tmp_dir } from "../support/tmp.js";
 
-const cli_path = join(import.meta.dir, "../../cli/index.ts");
+import { existsSync } from "node:fs";
 
-const raw_bytes = Uint8Array.from({ length: 2 * 1024 * 1024 }, (_, i) => i % 256);
+const cli_path = join(import.meta.dir, "../../cli/index.ts");
+// The compiled entry (`bun run build` → dist/) is what bunx/bun-users actually
+// execute; its internal write buffering differs from source, which is where the
+// 0.12.1 EPIPE noise reproduced. When dist exists (reviewer's full gate), the
+// same assertions run against it.
+const dist_cli_path = join(import.meta.dir, "../../dist/cli/index.js");
+const has_dist = existsSync(dist_cli_path);
+
+const raw_bytes = Uint8Array.from({ length: 4 * 1024 * 1024 }, (_, i) => i % 256);
 const json_value = { payload: "x".repeat(1100 * 1024), n: 42 };
 
 type SpawnResult = { code: number; stdout: Uint8Array; stderr: string };
@@ -25,8 +33,13 @@ let work_dir: string;
 
 // read_mode "all" drains stdout fully (the `| wc -c` shape); "few-then-close"
 // reads one chunk then cancels the stream (the `| head -c 10` shape).
-const spawn_pipe = async (argv: string[], read_mode: "all" | "few-then-close"): Promise<SpawnResult> => {
-	const proc = Bun.spawn(["bun", cli_path, ...argv], {
+// spawn against an arbitrary entry (source shim or compiled dist).
+const spawn_entry_pipe = async (
+	entry: string,
+	argv: string[],
+	read_mode: "all" | "few-then-close",
+): Promise<SpawnResult> => {
+	const proc = Bun.spawn(["bun", entry, ...argv], {
 		cwd: work_dir,
 		env: process.env,
 		stdout: "pipe",
@@ -48,6 +61,9 @@ const spawn_pipe = async (argv: string[], read_mode: "all" | "few-then-close"): 
 	return { code, stdout, stderr };
 };
 
+const spawn_pipe = (argv: string[], read_mode: "all" | "few-then-close"): Promise<SpawnResult> =>
+	spawn_entry_pipe(cli_path, argv, read_mode);
+
 beforeEach(async () => {
 	work_dir = await make_tmp_dir("cli-pipe");
 	const backend = create_file_backend({ base_path: join(work_dir, "corpus") });
@@ -65,6 +81,19 @@ beforeEach(async () => {
 afterEach(async () => {
 	await remove_tmp_dir(work_dir);
 });
+
+// Quiet + deterministic exit code are the contract: an intentional
+// `| head -c 10` reader must never spray Bun's uncaught-error block (EPIPE,
+// errno: -32, `Bun v*`), and the shim sets the SIGPIPE-conventional exit code
+// (128 + 13 = 141) itself, so it is identical on macOS and Linux.
+const expect_quiet_epipe = (result: SpawnResult): void => {
+	expect(result.stderr).not.toContain("EPIPE");
+	expect(result.stderr).not.toContain("errno");
+	expect(result.stderr).not.toContain("Bun v");
+	expect(result.stderr).not.toContain("Error");
+	expect(result.stderr).not.toContain("at ");
+	expect(result.code).toBe(141);
+};
 
 describe("CLI stdout pipe integrity", () => {
 	it("cat --raw pipes the FULL bytes through a pipe, exit 0", async () => {
@@ -101,17 +130,31 @@ describe("CLI stdout pipe integrity", () => {
 		expect(payload).toEqual(json_value);
 	}, 20000);
 
-	it("an early-closing reader (EPIPE) exits quietly — no stack trace, no crash", async () => {
-		const result = await spawn_pipe(
-			["cat", "blob", "latest", "--raw", "--file", join(work_dir, "corpus")],
-			"few-then-close",
-		);
-		expect(result.stderr).not.toContain("Error");
-		expect(result.stderr).not.toContain("at ");
-		// Quiet is the contract: an intentional `| head -c 10` reader must never
-		// spray a stack trace. The exact nonzero code is platform-dependent
-		// (macOS Bun exits 1; Linux may be killed by SIGPIPE), so only assert it
-		// terminated.
-		expect(typeof result.code).toBe("number");
-	}, 20000);
+	it("an early-closing reader (EPIPE) exits quietly — no Bun error block", async () => {
+		// 10x with a 4 MB payload: the 0.12.1 noise was timing-dependent (reliable
+		// only under the compiled dist entry with larger writes), so the source
+		// repro is driven harder — big payload, repeated runs.
+		for (let run = 0; run < 10; run++) {
+			const result = await spawn_pipe(
+				["cat", "blob", "latest", "--raw", "--file", join(work_dir, "corpus")],
+				"few-then-close",
+			);
+			expect_quiet_epipe(result);
+		}
+	}, 60000);
+
+	it.skipIf(!has_dist)(
+		"the compiled dist entry exits quietly on EPIPE too",
+		async () => {
+			for (let run = 0; run < 10; run++) {
+				const result = await spawn_entry_pipe(
+					dist_cli_path,
+					["cat", "blob", "latest", "--raw", "--file", join(work_dir, "corpus")],
+					"few-then-close",
+				);
+				expect_quiet_epipe(result);
+			}
+		},
+		60000,
+	);
 });

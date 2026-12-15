@@ -6,14 +6,69 @@ import { run_cli } from "./main.js";
 // whatever is still buffered in stdout, so a piped `corpus cat --raw` was
 // truncated (the reader got a prefix of the bytes) with exit 0. Setting
 // exitCode lets the event loop drain every pending stdout/stderr write
-// before the process ends. EPIPE — the reader closed early, e.g. `| head
-// -c 10` — is the reader's deliberate truncation: Bun flushes to the broken
-// pipe at teardown and exits nonzero quietly (no stack trace), which is the
-// honest signal and the conventional CLI behaviour.
-process.exitCode = await run_cli({
+// before the process ends.
+//
+// EPIPE — the reader closed early, e.g. `| head -c 10` — is the reader's
+// deliberate truncation, never a corpus failure. Without a listener Bun
+// delivers the failed write as an UNHANDLED error event on the stream and
+// prints its uncaught-error block ("EPIPE: broken pipe, write", errno: -32,
+// "Bun v*") to stderr. The listeners below catch that event, mark the stream
+// broken so every subsequent write is a no-op (a dead pipe must not be
+// written to again), and exit 141 — the shell convention for death by
+// SIGPIPE (128 + 13) — so the code is identical on macOS and Linux. Any
+// NON-EPIPE stream error is re-thrown deliberately: the shim is the
+// sanctioned process.* boundary, and an uncaught error is how the real
+// infrastructure failure (disk, TTY driver) surfaces.
+
+const SIGPIPE_EXIT_CODE = 141;
+let stdout_broken = false;
+let stderr_broken = false;
+
+const on_stream_error = (stream_broken: () => void, error: Error): void => {
+	if ("code" in error && (error as NodeJS.ErrnoException).code === "EPIPE") {
+		stream_broken();
+		process.exitCode = SIGPIPE_EXIT_CODE;
+		return;
+	}
+	throw error;
+};
+
+process.stdout.on("error", (error: Error) => {
+	on_stream_error(() => {
+		stdout_broken = true;
+	}, error);
+});
+process.stderr.on("error", (error: Error) => {
+	on_stream_error(() => {
+		stderr_broken = true;
+	}, error);
+});
+
+// Guarded sinks: once a stream is broken, never write to it again — output
+// methods, spinner and write_fatal all funnel through these.
+const stdout_write = (chunk: string | Uint8Array): void => {
+	if (!stdout_broken) process.stdout.write(chunk);
+};
+const stderr_write = (chunk: string): void => {
+	if (!stderr_broken) process.stderr.write(chunk);
+};
+
+// A function, not a top-level line: the EPIPE flags are only ever flipped
+// inside the stream-error callbacks, and narrowing at function entry keeps
+// the conditional honest for tsc.
+const finish = (code: number): void => {
+	// EPIPE may fire before run_cli returns (the listener already set 141) or
+	// during teardown afterwards — cover both.
+	process.exitCode = stdout_broken || stderr_broken ? SIGPIPE_EXIT_CODE : code;
+};
+
+const code = await run_cli({
 	argv: process.argv.slice(2),
 	env: process.env,
 	cwd: process.cwd(),
 	stdout_is_tty: process.stdout.isTTY,
 	stderr_is_tty: process.stderr.isTTY,
+	stdout_write,
+	stderr_write,
 });
+finish(code);
