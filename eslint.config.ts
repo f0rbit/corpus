@@ -156,6 +156,15 @@ export default define_lint_config({
 			rules: { "no-console": "off" },
 		},
 		{
+			// cli/index.ts is the only sanctioned process.* shim. Its stream-error
+			// listeners swallow EPIPE (reader closed early — quiet 141) and RE-THROW
+			// every other stdout/stderr error on purpose: an uncaught error is how a
+			// real stream failure (not a pipe truncation) must surface. That rethrow
+			// is the one intentional throw outside result.ts's boundary.
+			files: ["cli/index.ts"],
+			rules: { "functional/no-throw-statements": "off" },
+		},
+		{
 			// test code: fakes and assertions may throw/try/use classes; Result discipline
 			// off. only-throw-error: tests deliberately throw strings/objects to exercise
 			// format_error/try_catch mapping. await-thenable + no-confusing-void-expression:
