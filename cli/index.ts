@@ -15,7 +15,9 @@ import { run_cli } from "./main.js";
 // "Bun v*") to stderr. The listeners below catch that event, mark the stream
 // broken so every subsequent write is a no-op (a dead pipe must not be
 // written to again), and exit 141 — the shell convention for death by
-// SIGPIPE (128 + 13) — so the code is identical on macOS and Linux. Any
+// SIGPIPE (128 + 13). Linux caveat: Bun there reports EPIPE only for chunked
+// writes (via the write callback) and swallows it for one large write, so
+// the exit code can stay 0 — quiet either way. Any
 // NON-EPIPE stream error is re-thrown deliberately: the shim is the
 // sanctioned process.* boundary, and an uncaught error is how the real
 // infrastructure failure (disk, TTY driver) surfaces.
@@ -33,24 +35,36 @@ const on_stream_error = (stream_broken: () => void, error: Error): void => {
 	throw error;
 };
 
+const mark_stdout_broken = (): void => {
+	stdout_broken = true;
+};
+const mark_stderr_broken = (): void => {
+	stderr_broken = true;
+};
+
 process.stdout.on("error", (error: Error) => {
-	on_stream_error(() => {
-		stdout_broken = true;
-	}, error);
+	on_stream_error(mark_stdout_broken, error);
 });
 process.stderr.on("error", (error: Error) => {
-	on_stream_error(() => {
-		stderr_broken = true;
-	}, error);
+	on_stream_error(mark_stderr_broken, error);
 });
 
 // Guarded sinks: once a stream is broken, never write to it again — output
-// methods, spinner and write_fatal all funnel through these.
+// methods, spinner and write_fatal all funnel through these. On Linux Bun
+// reports a closed reader ONLY through the write callback (no 'error' event
+// is emitted and the process would exit 0 with truncated output), on macOS
+// through the event — so both channels feed the same EPIPE handler.
 const stdout_write = (chunk: string | Uint8Array): void => {
-	if (!stdout_broken) process.stdout.write(chunk);
+	if (stdout_broken) return;
+	process.stdout.write(chunk, (error?: Error | null) => {
+		if (error) on_stream_error(mark_stdout_broken, error);
+	});
 };
 const stderr_write = (chunk: string): void => {
-	if (!stderr_broken) process.stderr.write(chunk);
+	if (stderr_broken) return;
+	process.stderr.write(chunk, (error?: Error | null) => {
+		if (error) on_stream_error(mark_stderr_broken, error);
+	});
 };
 
 // A function, not a top-level line: the EPIPE flags are only ever flipped

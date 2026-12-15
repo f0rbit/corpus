@@ -4,7 +4,7 @@
 
 ### Fixed
 
-- A reader that closes its pipe early (`corpus cat <store> <v> --raw | head -c 10`) no longer prints Bun's uncaught-error block (`EPIPE: broken pipe, write`, `errno: -32`, `Bun v*`) to stderr. The CLI shim catches the stream's `error` event, stops writing to the broken pipe, and exits 141 (the SIGPIPE convention, 128 + 13) quietly. Non-EPIPE stream errors still surface as before.
+- A reader that closes its pipe early (`corpus cat <store> <v> --raw | head -c 10`) no longer prints Bun's uncaught-error block (`EPIPE: broken pipe, write`, `errno: -32`, `Bun v*`) to stderr. The CLI shim catches the stream's `error` event, stops writing to the broken pipe, and exits 141 (the SIGPIPE convention, 128 + 13) quietly where Bun reports the closed pipe (always on macOS; on Linux Bun may swallow EPIPE for a large single write, in which case the exit code stays 0 — still quiet). Non-EPIPE stream errors still surface as before.
 
 ## 0.12.1
 
