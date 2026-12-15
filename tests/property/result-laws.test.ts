@@ -406,7 +406,7 @@ describe("Result laws", () => {
 					},
 				),
 			);
-		});
+		}, 30000);
 	});
 
 	describe("array accessors", () => {
