@@ -219,7 +219,7 @@
     <main>
       <header>
         <h1>Plan: apply/copy filter + version GC</h1>
-        <span class="badge recommended">approved</span>
+        <span class="badge done">shipped in 0.12.0 (PR #74)</span>
         <p><strong>Approved</strong> with all 16 recommended answers to the open questions ("go with recommendations"). Devpad: phase 1 <code>task_15689839-8deb-4cc0-9cc9-1ab902254c27</code>, phase 2 <code>task_6ab43944-39bc-4032-81a4-2b0c34cc9fe1</code>.</p>
         <p>
           LEAN plan for two bounded features filed from one real consumer (a local-first news reader that re-ships
@@ -553,7 +553,7 @@
         <section class="phase" id="phase-1">
           <header>
             <h3>Phase 1: Per-version filter on copy / apply_bundle / drain (#72)</h3>
-            <span class="badge todo">todo</span>
+            <span class="badge done">done</span>
           </header>
           <p>Adds the shared entity-group helper and the filter stage. Output is byte-identical for every caller that doesn't set <code>filter</code>.</p>
           <dl class="meta">
@@ -564,7 +564,7 @@
           </dl>
 
           <article class="task" id="task-1-1">
-            <header><h3>Task 1.1: entity-group helper + filter stage in copy, forwarded through apply_bundle</h3><span class="badge todo">todo</span></header>
+            <header><h3>Task 1.1: entity-group helper + filter stage in copy, forwarded through apply_bundle</h3><span class="badge done">done</span></header>
             <dl class="meta">
               <dt>Files</dt>
               <dd><code>entity-group.ts</code> (new), <code>copy.ts</code>, <code>bundle/apply.ts</code>, <code>bundle/types.ts</code>, <code>bundle/drain.ts</code> (doc only), <code>index.ts</code></dd>
@@ -596,7 +596,7 @@ bun test tests/integration/copy.test.ts tests/integration/bundle-apply.test.ts t
           </article>
 
           <article class="task" id="task-1-2">
-            <header><h3>Task 1.2: filter tests, laws, mutation manifest</h3><span class="badge todo">todo</span></header>
+            <header><h3>Task 1.2: filter tests, laws, mutation manifest</h3><span class="badge done">done</span></header>
             <dl class="meta">
               <dt>Files</dt>
               <dd><code>tests/integration/copy-filter.test.ts</code>, <code>tests/unit/entity-group.test.ts</code>, <code>tests/integration/bundle-filter.test.ts</code>, <code>tests/property/copy-filter-laws.test.ts</code>, <code>tests/mutations/copy-filter.ts</code> (all new; existing test files untouched per the new-tests-in-new-files rule)</dd>
@@ -638,7 +638,7 @@ bun run mutate tests/mutations/copy-filter.ts</pre>
           </article>
 
           <article class="task" id="task-1-3">
-            <header><h3>Task 1.3: filter docs + producer-side recipe</h3><span class="badge todo">todo</span></header>
+            <header><h3>Task 1.3: filter docs + producer-side recipe</h3><span class="badge done">done</span></header>
             <dl class="meta">
               <dt>Files</dt>
               <dd><code>docs/src/content/docs/api/copy.mdx</code>, <code>docs/src/content/docs/api/bundle.mdx</code>, <code>docs/src/content/docs/guides/bundles.mdx</code></dd>
@@ -695,7 +695,7 @@ bun run mutate tests/mutations/guards.ts</pre>
         <section class="phase" id="phase-2">
           <header>
             <h3>Phase 2: Version GC (#73) + dedup self-heal + 0.12.0 release prep</h3>
-            <span class="badge todo">todo</span>
+            <span class="badge done">done</span>
           </header>
           <p>Adds <code>gc()</code> per AD-7…AD-13, the put self-heal (AD-10), docs, and the version bump. Ends with ONE PR closing #72 + #73.</p>
           <dl class="meta">
@@ -706,7 +706,7 @@ bun run mutate tests/mutations/guards.ts</pre>
           </dl>
 
           <article class="task" id="task-2-1">
-            <header><h3>Task 2.1: <code>gc()</code> core</h3><span class="badge todo">todo</span></header>
+            <header><h3>Task 2.1: <code>gc()</code> core</h3><span class="badge done">done</span></header>
             <dl class="meta">
               <dt>Files</dt>
               <dd><code>gc.ts</code> (new), <code>index.ts</code>, <code>backend/cloudflare.ts</code> (comment only)</dd>
@@ -755,7 +755,7 @@ bun run lint</pre>
           </article>
 
           <article class="task" id="task-2-2">
-            <header><h3>Task 2.2: put dedup self-heal</h3><span class="badge todo">todo</span></header>
+            <header><h3>Task 2.2: put dedup self-heal</h3><span class="badge done">done</span></header>
             <dl class="meta">
               <dt>Files</dt>
               <dd><code>corpus.ts</code>, <code>tests/integration/put-dedup-heal.test.ts</code> (new)</dd>
@@ -775,7 +775,7 @@ bun run lint</pre>
           </article>
 
           <article class="task" id="task-2-3">
-            <header><h3>Task 2.3: gc contract tests, laws, mutation manifest</h3><span class="badge todo">todo</span></header>
+            <header><h3>Task 2.3: gc contract tests, laws, mutation manifest</h3><span class="badge done">done</span></header>
             <dl class="meta">
               <dt>Files</dt>
               <dd><code>tests/integration/gc.test.ts</code> (new), <code>tests/property/gc-laws.test.ts</code> (new), <code>tests/mutations/gc.ts</code> (new), <code>tests/mutations/guards.ts</code></dd>
@@ -819,7 +819,7 @@ bun run mutate tests/mutations/gc.ts</pre>
           </article>
 
           <article class="task" id="task-2-4">
-            <header><h3>Task 2.4: gc docs, README, AGENTS.md, version bump</h3><span class="badge todo">todo</span></header>
+            <header><h3>Task 2.4: gc docs, README, AGENTS.md, version bump</h3><span class="badge done">done</span></header>
             <dl class="meta">
               <dt>Files</dt>
               <dd><code>docs/src/content/docs/api/gc.mdx</code> (new), <code>docs/src/content/docs/guides/entities.mdx</code>, <code>docs/astro.config.mjs</code>, <code>README.md</code>, <code>AGENTS.md</code>, <code>package.json</code></dd>
