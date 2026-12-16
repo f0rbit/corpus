@@ -219,7 +219,7 @@
     <main>
       <header>
         <h1>Plan: corpus CLI</h1>
-        <span class="badge doing">doing</span>
+        <span class="badge done">done — phases 1–7 shipped (see addenda)</span>
         <p>A read-only <code>corpus</code> CLI (list stores, list versions, show metadata + observations, cat decoded data, lineage) plus <code>clone</code> (prod→file, file→file), built on two new library-core capabilities: a laptop-side <strong>remote backend</strong> (Cloudflare D1 HTTP + R2 S3 API implementing the existing <code>Backend</code> surface) and a generic <strong><code>copy(source, dest)</code></strong> with content-hash-skip incremental semantics. The CLI is a thin veneer shipped as a <code>bin</code> inside <code>@f0rbit/corpus</code> — zero new runtime dependencies (node:util <code>parseArgs</code>, <code>Bun.S3Client</code>, native fetch). Config discovery follows the drizzle-kit pattern: an optional <code>corpus.config.ts</code> in the consumer workspace supplies store definitions (required only for <code>cat</code> decoding), while <code>wrangler.toml</code>/<code>wrangler.jsonc</code> sniffing + env vars cover connection params so metadata commands work with NO config. Targets the unpublished 0.8.0.</p>
         <p><strong>Amended 2026-07-19</strong> (phases 1–4 done, proofs preserved): phase 5 gains a sequential output-UX task (<a href="#task-5-0">task 5.0</a> — hand-rolled ANSI colour, stderr spinners, a global <code>--quiet</code> flag, stable <code>--json</code> shapes, zero new dependencies) that 5.1/5.2 build on, plus the <code>CORPUS_D1_DATABASE_ID</code>/<code>CORPUS_R2_BUCKET</code> connection env vars. A new <a href="#phase-7">phase 7</a> validates the shipped CLI read-only against a real production consumer: <code>~/dev/chamber</code>'s Hansard transcripts + AI summaries on Cloudflare (D1/R2 written by corpus <strong>0.3.4</strong> — five minors behind), gated by a 0.3.4↔0.8.0 row-shape compatibility pre-check and a data-key aliasing audit before any clone.</p>
       </header>
@@ -1717,7 +1717,7 @@ AZ402A6E  2026-05-17T07:30:35.451Z  86667       04ee5e9c7011  chamber:senate, �
           <article class="task" id="task-7-3">
             <header>
               <h3>Task 7.3: Live data-path validation — cat (raw + config-less fallback) against chamber content</h3>
-              <span class="badge blocked" title="byte-exact + fallback pass live on staging; piped stdout truncates large output (bug 7.3-c)">in progress — live staging proof 2026-12-15 passes except piped large output (bug 7.3-c, see addendum)</span>
+              <span class="badge done" title="0.12.1 re-run: 468/468 piped byte-exact; 0.12.2 EPIPE fix">done — bug 7.3-c fixed in 0.12.1, re-run passes 468/468 (see addendum); quiet EPIPE exit fixed in 0.12.2</span>
             </header>
             <dl class="meta">
               <dt>Files</dt>

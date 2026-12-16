@@ -1,5 +1,7 @@
 # Changelog
 
+Releases before 0.12.0 are documented in [GitHub releases](https://github.com/f0rbit/corpus/releases).
+
 ## 0.12.2
 
 ### Fixed
