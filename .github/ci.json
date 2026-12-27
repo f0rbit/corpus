@@ -1,0 +1,11 @@
+{
+	"gate": ["bun", "run", "gate"],
+	"required": ["signoff"],
+	"exceptions": [
+		{
+			"rule": "cache",
+			"where": "publish.yml#publish",
+			"reason": "This job publishes to npm, so it installs without a cache written by another workflow; releases are rare"
+		}
+	]
+}
