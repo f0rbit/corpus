@@ -5,7 +5,7 @@ linker = "hoisted"
 
 [test]
 # org-wide 80% coverage floor, enforced PER FILE (lines AND functions) by
-# `bun test --coverage` — wired into `gate` and CI's test job.
+# `bun test --coverage` — wired into `gate`.
 coverageThreshold = 0.8
 coveragePathIgnorePatterns = [
 	# sst.ts is a pure SST v3 resource-naming helper whose only consumer is a

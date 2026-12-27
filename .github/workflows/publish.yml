@@ -11,6 +11,7 @@ permissions:
 jobs:
   publish:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     environment:
       name: npm
       url: https://www.npmjs.com/package/@f0rbit/corpus
