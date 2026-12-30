@@ -37,6 +37,7 @@ export default defineConfig({
           items: [
             { label: 'Storage Backends', slug: 'guides/backends' },
             { label: 'Cloudflare Deployment', slug: 'guides/cloudflare' },
+            { label: 'SST Integration', slug: 'guides/sst' },
             { label: 'Events and Observability', slug: 'guides/events-and-observability' },
             { label: 'Observations', slug: 'guides/observations' },
             { label: 'Entities', slug: 'guides/entities' },
@@ -71,6 +72,7 @@ export default defineConfig({
             { label: 'create_store', slug: 'api/core/create-store' },
             { label: 'define_store', slug: 'api/core/define-store' },
             { label: 'Observations', slug: 'api/core/observations' },
+            { label: 'Pointers', slug: 'api/core/pointers' },
             { label: 'Types', slug: 'api/core/types' },
           ],
         },
@@ -96,6 +98,10 @@ export default defineConfig({
         {
           label: 'Utilities',
           slug: 'api/utilities',
+        },
+        {
+          label: 'Drizzle Schema',
+          slug: 'api/schema',
         },
         {
           label: 'Copy',

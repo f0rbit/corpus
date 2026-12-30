@@ -170,6 +170,17 @@ const base = import.meta.env.BASE_URL.endsWith('/') ? import.meta.env.BASE_URL :
     margin-bottom: var(--space-xl);
   }
 
+  .hero-buttons .btn {
+    border-color: var(--accent);
+    color: var(--fg);
+  }
+
+  .hero-buttons .btn-secondary {
+    background: transparent;
+    border-color: var(--border);
+    color: var(--fg-muted);
+  }
+
   .hero-stats {
     display: flex;
     gap: var(--space-xl);
