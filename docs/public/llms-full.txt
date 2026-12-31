@@ -5466,7 +5466,10 @@ corpus clone remote ./backup --env staging   # source is the "staging" environme
 
 > Configure backend connections, environments, and optional codec definitions.
 
-import { Aside, Tabs, TabItem } from '@astrojs/starlight/components';
+import { Aside, Code, Tabs, TabItem } from '@astrojs/starlight/components';
+import { SettingTrace } from '@f0rbit/ui';
+import { staging_bucket } from '../../../demos/staging-bucket';
+import '../../../components/ConfigExample.css';
 
 The CLI discovers connection parameters in order of precedence: explicit flags → config file → `CORPUS_D1_DATABASE_ID` / `CORPUS_R2_BUCKET` environment variables → wrangler sniffing. For metadata-only commands (`stores`, `versions`, `show`, `lineage`), you can work with just environment variables. Only `cat` with codec-based decoding and `clone` require a config file.
 
@@ -5484,6 +5487,19 @@ For Cloudflare D1 and R2 connection details:
 **Highest precedence wins.** If `corpus.config.ts` defines an environment with a `database_id`, that value is used even if `wrangler.toml` lists candidates; `CORPUS_D1_DATABASE_ID` / `CORPUS_R2_BUCKET` in turn beat anything sniffed from wrangler.
 
 A wrangler `database_id` that isn't a UUID (e.g. an SST/IaC placeholder like `placeholder-will-be-set-by-sst`) is **not** a usable candidate. If nothing higher-precedence supplies a database id, the CLI fails with an error naming the wrangler file and the fix: set `CORPUS_D1_DATABASE_ID` or `database_id` in `corpus.config.ts`.
+
+### Example · choose the staging bucket
+
+<Code code={staging_bucket.command} lang="bash" />
+
+`--env staging` overrides `default_env: 'remote'`. The shell sets `CORPUS_R2_BUCKET` to `my-bucket`, and no wrangler bucket is set.
+
+<div class="not-content cx-trace">
+  <p class="cx-trace-absent">Not set · wrangler.toml → bucket_name</p>
+  <SettingTrace label="R2 bucket" settingKey="environments.staging.bucket" layers={staging_bucket.layers} text={{ from: "from {name}" }} />
+</div>
+
+The `staging` entry sets `bucket`, so the CLI ignores `CORPUS_R2_BUCKET`. The same order applies to D1 database IDs, but not to account IDs. `--env` chooses the entry and there is no bucket flag: `--config` picks the config file, and `--file` replaces the backend with a local one.
 
 ## corpus.config.ts
 
@@ -9129,6 +9145,10 @@ If the observation write fails, the document write is rolled back. There is no w
 > Immutable, content-addressed manifests tying together every artifact in a deployable release — worker bundle, D1 plan, assets, env, infra — with tag-only promotion to environments.
 
 import { Aside } from '@astrojs/starlight/components';
+import SnapshotExplorer from '../../../components/SnapshotExplorer';
+import { build_promotion } from '../../../demos/promotion';
+
+export const promotion = await build_promotion().then((r) => (r.ok ? r.value : Promise.reject(new Error(`build_promotion failed: ${r.error.kind}`))));
 
 A **version set** is an immutable manifest that ties together every artifact making up a deployable version of a package: the worker bundle, optional static assets, a D1 migration plan, Durable Object migrations, an environment manifest, an infra plan, and an optional grants reference.
 
@@ -9223,6 +9243,10 @@ if (promoted.ok) {
 ```
 
 The package tag (`pkg:<name>`) is preserved automatically — you only pass the new environment / shape tags.
+
+Compare a promotion with a change to the worker bundle:
+
+<SnapshotExplorer client:load snapshots={promotion.snapshots} lineage={promotion.lineage} />
 
 ## Walking lineage
 
