@@ -258,6 +258,10 @@ Docs live in `docs/` as an Astro Starlight workspace.
 - Sidebar config: `docs/astro.config.mjs`
 - Always run `bun run docs:build` after MDX changes — it regenerates `llms.txt` from the docs and will catch broken links / missing frontmatter.
 - The package name in user-facing docs is **`@f0rbit/corpus`** (with the scope). The README has historically used the unscoped form — prefer the scoped form going forward.
+- `gate` ends with `docs:verify` (docs install from `docs/bun.lock`, `astro check`, build). Astro 7 needs Node >= 22.23.4; `docs.yml` pins 24.
+- MDX tabs are Starlight's `Tabs`/`TabItem`, never `@f0rbit/ui`'s: as separate islands they can't share state.
+- Link pages as `/corpus/<slug>/`, never `./page.mdx`.
+- `docs/src/styles/custom.css` imports the ui styles by hand. Starlight ships in cascade layers, so those unlayered imports beat it, and ui class names (`.card`, `.group-label`, `.section-header`) can match Starlight or landing markup. After a ui or Starlight bump, compare the built pages, not just the build log.
 
 Plans live in `.plans/`:
 

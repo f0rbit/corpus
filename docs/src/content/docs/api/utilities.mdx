@@ -3,8 +3,7 @@ title: Utility Functions
 description: Extended utilities for Result types, concurrency control, hashing, and versioning in Corpus.
 ---
 
-import { Aside } from '@astrojs/starlight/components';
-import { Tabs, TabList, Tab, TabPanel } from '@f0rbit/ui';
+import { Aside, Tabs, TabItem } from '@astrojs/starlight/components';
 
 The corpus library provides extended utilities for working with `Result<T, E>` types and managing concurrent async operations. These utilities enable explicit error handling without exceptions and controlled parallelism.
 
@@ -239,14 +238,8 @@ const avatar = await pipe(fetchUser(id))
 
 **Starting a pipeline:**
 
-<Tabs defaultValue="existing" client:load>
-<TabList client:load>
-<Tab value="existing" client:load>From existing Result</Tab>
-<Tab value="async" client:load>From async operation</Tab>
-<Tab value="try" client:load>From try block</Tab>
-<Tab value="fetch" client:load>From fetch</Tab>
-</TabList>
-<TabPanel value="existing" client:load>
+<Tabs>
+<TabItem label="From existing Result">
 ```typescript
 // From a sync Result
 const doubled = await pipe(ok(21))
@@ -254,16 +247,16 @@ const doubled = await pipe(ok(21))
   .result()
 // { ok: true, value: 42 }
 ```
-</TabPanel>
-<TabPanel value="async" client:load>
+</TabItem>
+<TabItem label="From async operation">
 ```typescript
 // From Promise<Result>
 const user = await pipe(fetchUser(id))
   .flat_map(u => fetchPermissions(u.id))
   .result()
 ```
-</TabPanel>
-<TabPanel value="try" client:load>
+</TabItem>
+<TabItem label="From try block">
 ```typescript
 // Wrap throwing code
 const data = await pipe.try(
@@ -273,8 +266,8 @@ const data = await pipe.try(
   .map(processData)
   .result()
 ```
-</TabPanel>
-<TabPanel value="fetch" client:load>
+</TabItem>
+<TabItem label="From fetch">
 ```typescript
 // Wrap fetch call
 const users = await pipe.fetch<User[], string>(
@@ -285,7 +278,7 @@ const users = await pipe.fetch<User[], string>(
   .map(users => users.filter(u => u.active))
   .unwrap_or([])
 ```
-</TabPanel>
+</TabItem>
 </Tabs>
 
 **Static constructors:**
@@ -526,20 +519,16 @@ The real power of these utilities emerges when you compose them together. The Re
 
 The most common pattern: get the first/last element, or `null` if the array is empty.
 
-<Tabs defaultValue="composable" client:load>
-<TabList client:load>
-<Tab value="composable" client:load>Composable</Tab>
-<Tab value="verbose" client:load>Verbose Alternative</Tab>
-</TabList>
-<TabPanel value="composable" client:load>
+<Tabs>
+<TabItem label="Composable">
 ```typescript
 import { first, last, to_nullable } from '@f0rbit/corpus'
 
 const head = to_nullable(first(items))     // T | null
 const tail = to_nullable(last(items))      // T | null
 ```
-</TabPanel>
-<TabPanel value="verbose" client:load>
+</TabItem>
+<TabItem label="Verbose Alternative">
 ```typescript
 // Without composition - manual .ok checks everywhere
 const result = first(items)
@@ -548,27 +537,23 @@ const head = result.ok ? result.value : null
 const result2 = last(items)
 const tail = result2.ok ? result2.value : null
 ```
-</TabPanel>
+</TabItem>
 </Tabs>
 
 ### Providing Fallback Values
 
 When you want a default value instead of `null`:
 
-<Tabs defaultValue="composable2" client:load>
-<TabList client:load>
-<Tab value="composable2" client:load>Composable</Tab>
-<Tab value="verbose2" client:load>Verbose Alternative</Tab>
-</TabList>
-<TabPanel value="composable2" client:load>
+<Tabs>
+<TabItem label="Composable">
 ```typescript
 import { first, last, to_fallback } from '@f0rbit/corpus'
 
 const primary = to_fallback(first(colors), 'gray')
 const latest = to_fallback(last(events), defaultEvent)
 ```
-</TabPanel>
-<TabPanel value="verbose2" client:load>
+</TabItem>
+<TabItem label="Verbose Alternative">
 ```typescript
 // Without composition
 const result = first(colors)
@@ -577,7 +562,7 @@ const primary = result.ok ? result.value : 'gray'
 const result2 = last(events)
 const latest = result2.ok ? result2.value : defaultEvent
 ```
-</TabPanel>
+</TabItem>
 </Tabs>
 
 ### Real-World Parsing Patterns

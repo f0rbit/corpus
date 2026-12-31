@@ -4267,7 +4267,7 @@ type StreamableValue = string | Uint8Array
 
 Structured values (e.g. `User` validated by Zod) cannot stream — the codec needs the full document to validate.
 
-A codec is streamable when it ships the optional `encode_stream` / `decode_stream` methods on the [`Codec<T>`](/corpus/api/codecs#composing-and-streaming-codecs) interface. Built-in codec coverage:
+A codec is streamable when it ships the optional `encode_stream` / `decode_stream` methods on the [`Codec<T>`](/corpus/api/codecs#codec) interface. Built-in codec coverage:
 
 | Codec | encode_stream | decode_stream |
 |---|---|---|
@@ -4398,8 +4398,7 @@ Streamability composes structurally. `compose(text_codec(), gzip_codec())` keeps
 
 > Extended utilities for Result types, concurrency control, hashing, and versioning in Corpus.
 
-import { Aside } from '@astrojs/starlight/components';
-import { Tabs, TabList, Tab, TabPanel } from '@f0rbit/ui';
+import { Aside, Tabs, TabItem } from '@astrojs/starlight/components';
 
 The corpus library provides extended utilities for working with `Result<T, E>` types and managing concurrent async operations. These utilities enable explicit error handling without exceptions and controlled parallelism.
 
@@ -4634,14 +4633,8 @@ const avatar = await pipe(fetchUser(id))
 
 **Starting a pipeline:**
 
-<Tabs defaultValue="existing" client:load>
-<TabList client:load>
-<Tab value="existing" client:load>From existing Result</Tab>
-<Tab value="async" client:load>From async operation</Tab>
-<Tab value="try" client:load>From try block</Tab>
-<Tab value="fetch" client:load>From fetch</Tab>
-</TabList>
-<TabPanel value="existing" client:load>
+<Tabs>
+<TabItem label="From existing Result">
 ```typescript
 // From a sync Result
 const doubled = await pipe(ok(21))
@@ -4649,16 +4642,16 @@ const doubled = await pipe(ok(21))
   .result()
 // { ok: true, value: 42 }
 ```
-</TabPanel>
-<TabPanel value="async" client:load>
+</TabItem>
+<TabItem label="From async operation">
 ```typescript
 // From Promise<Result>
 const user = await pipe(fetchUser(id))
   .flat_map(u => fetchPermissions(u.id))
   .result()
 ```
-</TabPanel>
-<TabPanel value="try" client:load>
+</TabItem>
+<TabItem label="From try block">
 ```typescript
 // Wrap throwing code
 const data = await pipe.try(
@@ -4668,8 +4661,8 @@ const data = await pipe.try(
   .map(processData)
   .result()
 ```
-</TabPanel>
-<TabPanel value="fetch" client:load>
+</TabItem>
+<TabItem label="From fetch">
 ```typescript
 // Wrap fetch call
 const users = await pipe.fetch<User[], string>(
@@ -4680,7 +4673,7 @@ const users = await pipe.fetch<User[], string>(
   .map(users => users.filter(u => u.active))
   .unwrap_or([])
 ```
-</TabPanel>
+</TabItem>
 </Tabs>
 
 **Static constructors:**
@@ -4921,20 +4914,16 @@ The real power of these utilities emerges when you compose them together. The Re
 
 The most common pattern: get the first/last element, or `null` if the array is empty.
 
-<Tabs defaultValue="composable" client:load>
-<TabList client:load>
-<Tab value="composable" client:load>Composable</Tab>
-<Tab value="verbose" client:load>Verbose Alternative</Tab>
-</TabList>
-<TabPanel value="composable" client:load>
+<Tabs>
+<TabItem label="Composable">
 ```typescript
 import { first, last, to_nullable } from '@f0rbit/corpus'
 
 const head = to_nullable(first(items))     // T | null
 const tail = to_nullable(last(items))      // T | null
 ```
-</TabPanel>
-<TabPanel value="verbose" client:load>
+</TabItem>
+<TabItem label="Verbose Alternative">
 ```typescript
 // Without composition - manual .ok checks everywhere
 const result = first(items)
@@ -4943,27 +4932,23 @@ const head = result.ok ? result.value : null
 const result2 = last(items)
 const tail = result2.ok ? result2.value : null
 ```
-</TabPanel>
+</TabItem>
 </Tabs>
 
 ### Providing Fallback Values
 
 When you want a default value instead of `null`:
 
-<Tabs defaultValue="composable2" client:load>
-<TabList client:load>
-<Tab value="composable2" client:load>Composable</Tab>
-<Tab value="verbose2" client:load>Verbose Alternative</Tab>
-</TabList>
-<TabPanel value="composable2" client:load>
+<Tabs>
+<TabItem label="Composable">
 ```typescript
 import { first, last, to_fallback } from '@f0rbit/corpus'
 
 const primary = to_fallback(first(colors), 'gray')
 const latest = to_fallback(last(events), defaultEvent)
 ```
-</TabPanel>
-<TabPanel value="verbose2" client:load>
+</TabItem>
+<TabItem label="Verbose Alternative">
 ```typescript
 // Without composition
 const result = first(colors)
@@ -4972,7 +4957,7 @@ const primary = result.ok ? result.value : 'gray'
 const result2 = last(events)
 const latest = result2.ok ? result2.value : defaultEvent
 ```
-</TabPanel>
+</TabItem>
 </Tabs>
 
 ### Real-World Parsing Patterns
@@ -5795,7 +5780,7 @@ posts
 comments
 ```
 
-**--json output shape:**
+**`--json` output shape:**
 
 ```json
 {
@@ -5829,7 +5814,7 @@ corpus versions <store> --json              # Machine-readable
 `--after` and `--before` require a **full** ISO-8601 datetime (date + time + `Z` or offset, e.g. `2025-01-01T00:00:00Z`). A bare date like `2025-01-01` is rejected with an "invalid date" error.
 </Aside>
 
-**--json output shape:**
+**`--json` output shape:**
 
 ```json
 {
@@ -5862,7 +5847,7 @@ corpus show <store> <version> --observations # Include linked observations
 corpus show <store> <version> --json       # Machine-readable format
 ```
 
-**--json output shape:**
+**`--json` output shape:**
 
 ```json
 {
@@ -5905,7 +5890,7 @@ corpus cat <store> <version> --json  # Machine-readable (all modes)
 corpus cat <store> latest            # `latest` alias for most recent version
 ```
 
-**--json output shape:**
+**`--json` output shape:**
 
 All three modes produce the same JSON shape, with `encoding` indicating interpretation:
 
@@ -5938,7 +5923,7 @@ corpus lineage <store> <version> --json    # Machine-readable
 
 `<version>` may be `latest` (resolved like `cat`; `root.version` in `--json` is the resolved version). Renders an ASCII tree (default) or JSON with full parent metadata. Cycles are detected and marked `(cycle)` to prevent infinite output.
 
-**--json output shape:**
+**`--json` output shape:**
 
 ```json
 {
@@ -5978,7 +5963,7 @@ corpus clone <source> <dest> --json             # Machine-readable summary
 
 **Destination** must be a file path (v1 restriction): `corpus clone remote ./local-backup`
 
-**--json output shape:**
+**`--json` output shape:**
 
 ```json
 {
@@ -6258,8 +6243,7 @@ Drizzle ORM table definitions for the Corpus data model. Use when you need to qu
 
 > Learn about the different storage backends available in Corpus and when to use each one.
 
-import { Aside } from '@astrojs/starlight/components';
-import { Tabs, TabList, Tab, TabPanel } from '@f0rbit/ui';
+import { Aside, Tabs, TabItem } from '@astrojs/starlight/components';
 
 Corpus separates storage concerns into **backends** that implement the `Backend` interface. Each backend provides two clients:
 
@@ -6391,13 +6375,8 @@ const backend = create_layered_backend({
 
 **Use cases:**
 
-<Tabs defaultValue="caching" client:load>
-<TabList client:load>
-<Tab value="caching" client:load>Caching</Tab>
-<Tab value="migration" client:load>Migration</Tab>
-<Tab value="replication" client:load>Replication</Tab>
-</TabList>
-<TabPanel value="caching" client:load>
+<Tabs>
+<TabItem label="Caching">
 ```typescript
 // Fast reads from memory, persisted to disk
 const backend = create_layered_backend({
@@ -6405,8 +6384,8 @@ const backend = create_layered_backend({
   write: [memoryBackend, fileBackend],
 })
 ```
-</TabPanel>
-<TabPanel value="migration" client:load>
+</TabItem>
+<TabItem label="Migration">
 ```typescript
 // Read from old and new, write only to new
 const backend = create_layered_backend({
@@ -6414,8 +6393,8 @@ const backend = create_layered_backend({
   write: [newBackend],
 })
 ```
-</TabPanel>
-<TabPanel value="replication" client:load>
+</TabItem>
+<TabItem label="Replication">
 ```typescript
 // Write to multiple backends for redundancy
 const backend = create_layered_backend({
@@ -6423,7 +6402,7 @@ const backend = create_layered_backend({
   write: [primary, replica],
 })
 ```
-</TabPanel>
+</TabItem>
 </Tabs>
 
 ## Backend Comparison
@@ -6884,8 +6863,7 @@ If you build your own apply path (or any other one-way, content-addressed apply 
 
 > Deploy Corpus to Cloudflare Workers with D1 database and R2 object storage.
 
-import { Aside } from '@astrojs/starlight/components';
-import { Tabs, TabList, Tab, TabPanel } from '@f0rbit/ui';
+import { Aside, Tabs, TabItem } from '@astrojs/starlight/components';
 
 This guide covers deploying Corpus to Cloudflare Workers using D1 for metadata and R2 for data storage.
 
@@ -7129,23 +7107,19 @@ const bucket = new sst.cloudflare.Bucket(corpus.bucket.name)
 
 The `@f0rbit/corpus/cloudflare` entry point excludes the file backend (which requires Node.js APIs) for smaller bundle sizes in Workers:
 
-<Tabs defaultValue="cloudflare" client:load>
-<TabList client:load>
-<Tab value="cloudflare" client:load>Cloudflare Workers</Tab>
-<Tab value="node" client:load>Node.js / Bun</Tab>
-</TabList>
-<TabPanel value="cloudflare" client:load>
+<Tabs>
+<TabItem label="Cloudflare Workers">
 ```typescript
 // Smaller bundle, Workers-compatible
 import { create_cloudflare_backend } from '@f0rbit/corpus/cloudflare'
 ```
-</TabPanel>
-<TabPanel value="node" client:load>
+</TabItem>
+<TabItem label="Node.js / Bun">
 ```typescript
 // Full package with all backends
 import { create_cloudflare_backend } from '@f0rbit/corpus'
 ```
-</TabPanel>
+</TabItem>
 </Tabs>
 
 ## Performance Tips
@@ -7383,7 +7357,6 @@ corpus versions pages --json | jq '.versions[0].entity_key'
 > Wire event handlers into backends to observe storage operations for debugging, metrics, and auditing.
 
 import { Aside } from '@astrojs/starlight/components';
-import { Tabs, TabList, Tab, TabPanel } from '@f0rbit/ui';
 
 Corpus backends can emit events as they perform storage operations. This enables real-time observability: metrics, debugging logs, audit trails, and event-driven integrations—without blocking the main control flow.
 
@@ -7655,8 +7628,7 @@ Destination listings are handled inside `copy()` itself: when the destination ha
 
 > Extract and query structured facts from your versioned documents with automatic staleness detection.
 
-import { Aside } from '@astrojs/starlight/components';
-import { Tabs, TabList, Tab, TabPanel } from '@f0rbit/ui';
+import { Aside, Tabs, TabItem } from '@astrojs/starlight/components';
 
 Observations let you extract **structured facts** from your versioned documents and query them efficiently, while automatically tracking which document version each fact came from.
 
@@ -8175,12 +8147,8 @@ console.log('Pipeline:', provenance.map(p => p.type).join(' → '))
 
 When you need to re-analyze documents (e.g., with an improved model), you have two options:
 
-<Tabs defaultValue="delete" client:load>
-<TabList client:load>
-<Tab value="delete" client:load>Option A: Delete and re-create</Tab>
-<Tab value="stale" client:load>Option B: Keep history</Tab>
-</TabList>
-<TabPanel value="delete" client:load>
+<Tabs>
+<TabItem label="Option A: Delete and re-create">
 ```typescript
 // Delete old observations before re-processing
 await corpus.observations.delete_by_source({
@@ -8201,8 +8169,8 @@ for (const fact of extract_facts(updated_data)) {
   })
 }
 ```
-</TabPanel>
-<TabPanel value="stale" client:load>
+</TabItem>
+<TabItem label="Option B: Keep history">
 ```typescript
 // Just store updated document and create new observations
 const result = await corpus.stores.articles.put(updated_data)
@@ -8219,7 +8187,7 @@ for (const fact of extract_facts(updated_data)) {
 // Old observations remain and are still returned by query().
 // Use is_stale(obs.source) to tell current from historical.
 ```
-</TabPanel>
+</TabItem>
 </Tabs>
 
 **When to use each:**
@@ -9551,7 +9519,7 @@ const gen = testing.arb(EffectsSchema);
 
 ## Registrar Modules
 
-For sharing arbitraries across packages, see [Vending](./vending.mdx). The core idea: each package declares a `register.js` file in `package.json` that calls `testing.arbitrary()` and `testing.failure()`, and the registry auto-loads them.
+For sharing arbitraries across packages, see [Vending](/corpus/testing/vending/). The core idea: each package declares a `register.js` file in `package.json` that calls `testing.arbitrary()` and `testing.failure()`, and the registry auto-loads them.
 
 ---
 
@@ -10025,9 +9993,9 @@ The second path (`import { testing }`) is the main barrel and pulls in the full 
 
 ## Next Steps
 
-- **[Arbitraries](./arbitraries.mdx)** — How to generate test data from schemas and register canonicals.
-- **[Laws](./laws.mdx)** — Five pre-built property checkers with examples.
-- **[Vending](./vending.mdx)** — How to share arbitraries across packages via the registry.
+- **[Arbitraries](/corpus/testing/arbitraries/)** — How to generate test data from schemas and register canonicals.
+- **[Laws](/corpus/testing/laws/)** — Five pre-built property checkers with examples.
+- **[Vending](/corpus/testing/vending/)** — How to share arbitraries across packages via the registry.
 
 ---
 

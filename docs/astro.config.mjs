@@ -3,6 +3,9 @@ import starlight from '@astrojs/starlight';
 import solidJs from '@astrojs/solid-js';
 
 export default defineConfig({
+  // Keep the pre-Astro 7 whitespace and scoped-style specificity.
+  compressHTML: true,
+  scopedStyleStrategy: 'where',
   integrations: [
     solidJs(),
     starlight({
@@ -11,9 +14,7 @@ export default defineConfig({
       logo: {
         src: './src/assets/logo.svg',
       },
-      social: {
-        github: 'https://github.com/f0rbit/corpus',
-      },
+      social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/f0rbit/corpus' }],
       customCss: ['./src/styles/custom.css'],
       components: {
         Head: './src/components/Head.astro',

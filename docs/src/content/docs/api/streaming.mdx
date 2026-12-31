@@ -25,7 +25,7 @@ type StreamableValue = string | Uint8Array
 
 Structured values (e.g. `User` validated by Zod) cannot stream — the codec needs the full document to validate.
 
-A codec is streamable when it ships the optional `encode_stream` / `decode_stream` methods on the [`Codec<T>`](/corpus/api/codecs#composing-and-streaming-codecs) interface. Built-in codec coverage:
+A codec is streamable when it ships the optional `encode_stream` / `decode_stream` methods on the [`Codec<T>`](/corpus/api/codecs#codec) interface. Built-in codec coverage:
 
 | Codec | encode_stream | decode_stream |
 |---|---|---|

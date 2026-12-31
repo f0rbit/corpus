@@ -83,7 +83,7 @@ posts
 comments
 ```
 
-**--json output shape:**
+**`--json` output shape:**
 
 ```json
 {
@@ -117,7 +117,7 @@ corpus versions <store> --json              # Machine-readable
 `--after` and `--before` require a **full** ISO-8601 datetime (date + time + `Z` or offset, e.g. `2025-01-01T00:00:00Z`). A bare date like `2025-01-01` is rejected with an "invalid date" error.
 </Aside>
 
-**--json output shape:**
+**`--json` output shape:**
 
 ```json
 {
@@ -150,7 +150,7 @@ corpus show <store> <version> --observations # Include linked observations
 corpus show <store> <version> --json       # Machine-readable format
 ```
 
-**--json output shape:**
+**`--json` output shape:**
 
 ```json
 {
@@ -193,7 +193,7 @@ corpus cat <store> <version> --json  # Machine-readable (all modes)
 corpus cat <store> latest            # `latest` alias for most recent version
 ```
 
-**--json output shape:**
+**`--json` output shape:**
 
 All three modes produce the same JSON shape, with `encoding` indicating interpretation:
 
@@ -226,7 +226,7 @@ corpus lineage <store> <version> --json    # Machine-readable
 
 `<version>` may be `latest` (resolved like `cat`; `root.version` in `--json` is the resolved version). Renders an ASCII tree (default) or JSON with full parent metadata. Cycles are detected and marked `(cycle)` to prevent infinite output.
 
-**--json output shape:**
+**`--json` output shape:**
 
 ```json
 {
@@ -266,7 +266,7 @@ corpus clone <source> <dest> --json             # Machine-readable summary
 
 **Destination** must be a file path (v1 restriction): `corpus clone remote ./local-backup`
 
-**--json output shape:**
+**`--json` output shape:**
 
 ```json
 {
