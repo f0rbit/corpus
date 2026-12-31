@@ -13,4 +13,6 @@ coveragePathIgnorePatterns = [
 	"sst.ts",
 	# test code and its fixtures/fakes are not library surface
 	"tests/**",
+	# the docs site's demo data is tested, but it isn't published
+	"docs/**",
 ]

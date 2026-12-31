@@ -262,6 +262,7 @@ Docs live in `docs/` as an Astro Starlight workspace.
 - MDX tabs are Starlight's `Tabs`/`TabItem`, never `@f0rbit/ui`'s: as separate islands they can't share state.
 - Link pages as `/corpus/<slug>/`, never `./page.mdx`.
 - `docs/src/styles/custom.css` imports the ui styles by hand. Starlight ships in cascade layers, so those unlayered imports beat it, and ui class names (`.card`, `.group-label`, `.section-header`) can match Starlight or landing markup. After a ui or Starlight bump, compare the built pages, not just the build log.
+- Demo data lives in `docs/src/demos/`, built from corpus source by relative import and tested by `tests/docs-demos.test.ts`. `bunfig.toml` keeps `docs/**` out of coverage.
 
 Plans live in `.plans/`:
 
