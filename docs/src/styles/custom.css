@@ -13,6 +13,19 @@
 	font-weight: 600;
 }
 
+/* The yes, no and caveat marks in the comparison tables keep their colour. */
+td .docs-icon[data-icon="check"] {
+	color: var(--success-fg);
+}
+
+td .docs-icon[data-icon="x"] {
+	color: var(--error-fg);
+}
+
+td .docs-icon[data-icon="triangle-alert"] {
+	color: var(--warning-fg);
+}
+
 /* Components inherit line height, and the kit's article text is tighter. */
 .setting-trace {
 	line-height: 1.75;

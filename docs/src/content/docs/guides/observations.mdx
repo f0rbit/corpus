@@ -335,7 +335,7 @@ Alternatively, `exclude_source_version` and `version_filter` narrow a query to s
 To cite where each field of an extracted result came from, use one of two patterns:
 
 - **One observation per field**, each with its own `path` (a JSONPath into the source snapshot), so every field carries its own pointer.
-- **A field→pointer map inside your own content schema**:
+- **A field-to-pointer map inside your own content schema**:
 
 ```typescript
 import { z } from 'zod'

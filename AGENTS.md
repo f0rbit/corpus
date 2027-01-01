@@ -264,6 +264,7 @@ Docs live in `docs/` as an Astro Starlight workspace.
 - The shared docs kit (`docsKit` in `astro.config.mjs`, guide: https://f0rbit.github.io/ui/guides/docs-kit/) owns the header, outline, footer, search, theme control, analytics and ui styles. Never import `@f0rbit/ui/styles*` in `custom.css`, it would override the kit; `custom.css` is unlayered, so keep it to site-only fixes. Footer links are written without the `/corpus` base.
 - The kit puts the ui reset below Starlight's layers, so Starlight's 1rem prose spacing reaches hand-written component markup in MDX. `custom.css` clears it inside `.grid` and `.stepper`; other component markup needs `not-content` or the same treatment.
 - The home page is built from `@f0rbit/ui/landing/*` blocks. Live components need `line-height: 1.75` around them. Its `ts` fences are typechecked by `docs:check`. The build fails on broken internal links and anchors.
+- No Unicode arrows, ticks, crosses or emoji in rendered text: use words, or `Icon` from `@f0rbit/ui/landing/Icon.astro` (`Icon*` from `@f0rbit/ui` in Solid islands). Code fences may keep arrows. `docs:glyphs` checks the built pages and ends the gate; `generate-llm-docs.js` strips `<Icon>` tags from the llms files.
 - After a ui or Starlight bump, compare the built pages, not just the build log.
 - Demo data lives in `docs/src/demos/`, built from corpus source by relative import and tested by `tests/docs-demos.test.ts`. `bunfig.toml` keeps `docs/**` out of coverage.
 

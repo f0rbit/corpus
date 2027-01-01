@@ -4,6 +4,7 @@ description: In-memory storage backend for testing and development
 ---
 
 import { Aside } from '@astrojs/starlight/components';
+import Icon from "@f0rbit/ui/landing/Icon.astro";
 
 ```ts nocheck
 function create_memory_backend(options?: MemoryBackendOptions): Backend
@@ -201,12 +202,12 @@ it('tracks lineage across stores', async () => {
 
 | Scenario | Recommended |
 |----------|-------------|
-| Unit tests | ✅ Yes |
-| Integration tests | ✅ Yes |
-| Development/prototyping | ✅ Yes |
-| CLI tools (ephemeral) | ✅ Yes |
-| Production (data matters) | ❌ No |
-| Data needs to survive restart | ❌ No |
+| Unit tests | <Icon name="check" /> Yes |
+| Integration tests | <Icon name="check" /> Yes |
+| Development/prototyping | <Icon name="check" /> Yes |
+| CLI tools (ephemeral) | <Icon name="check" /> Yes |
+| Production (data matters) | <Icon name="x" /> No |
+| Data needs to survive restart | <Icon name="x" /> No |
 
 ## Performance Characteristics
 

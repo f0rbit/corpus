@@ -171,7 +171,7 @@ beforeEach(async () => {
 
 The walker loads exactly the path the `"corpus": { "testing": ... }` key declares — there's no automatic `src/` vs `dist/` switching. Two deliberate carve-outs keep dev checkouts sane:
 
-1. **Missing self-registrar file → silently skipped.** Manifests usually point at build output (`./dist/...`). In a dev checkout of your own package that hasn't been built, the declared file doesn't exist — the walker skips it rather than warning on every test run. Register from source explicitly in your own suite (import your `register.ts` directly, or use `testing.load_from`). A *dependency* with a missing registrar file is NOT skipped — that's a packaging bug, and it surfaces as a load failure.
+1. **A missing self-registrar file is silently skipped.** Manifests usually point at build output (`./dist/...`). In a dev checkout of your own package that hasn't been built, the declared file doesn't exist — the walker skips it rather than warning on every test run. Register from source explicitly in your own suite (import your `register.ts` directly, or use `testing.load_from`). A *dependency* with a missing registrar file is NOT skipped — that's a packaging bug, and it surfaces as a load failure.
 
 2. **The corpus checkout itself is always skipped.** When the cwd package IS `@f0rbit/corpus`, loading `./dist/testing/register.js` would double-register through a parallel module graph (dist has its own registry instance). Corpus's own suite imports `testing/register.ts` from source instead.
 

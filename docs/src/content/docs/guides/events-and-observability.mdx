@@ -116,9 +116,9 @@ const corpus = create_corpus()
       if (event.type === 'error') {
         console.error(`[ERROR] ${event.error.kind}`, event.error)
       } else if (event.type === 'snapshot_put') {
-        console.log(`✓ Saved ${event.store_id}@${event.version}`)
+        console.log(`Saved ${event.store_id}@${event.version}`)
       } else if (event.type === 'snapshot_get') {
-        console.log(`${event.found ? '✓' : '✗'} Loaded ${event.store_id}@${event.version}`)
+        console.log(`${event.found ? 'Loaded' : 'Not found:'} ${event.store_id}@${event.version}`)
       }
     }
   }))

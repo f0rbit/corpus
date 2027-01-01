@@ -46,7 +46,7 @@ If you interrupt a clone mid-run (Ctrl+C), the next `corpus clone` invocation re
 - **Source**: Any backend (remote Cloudflare D1+R2, local file, memory)
 - **Destination**: File backend only
 
-Remote-to-remote (prod→staging, staging→file→prod) is not yet supported. File-to-remote (local→prod push) is deferred to a future version.
+Remote-to-remote (prod to staging, or staging to file to prod) is not yet supported. File-to-remote (a push from local to prod) is deferred to a future version.
 
 **Scope:**
 - Clones snapshots (versions + data) only. **Observations are not copied** by the CLI — see [Observations exclusion](#observations-exclusion).

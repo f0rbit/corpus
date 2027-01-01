@@ -386,7 +386,7 @@ type Codec<T> = {
 type BytesCodec = Codec<Uint8Array>
 ```
 
-A codec layer that transforms bytes → bytes (gzip, encrypt, base64, ...). The parameter type for `compose()` layers — the head codec defines `T`, subsequent layers are byte transformers.
+A codec layer that transforms bytes to bytes (gzip, encrypt, base64, ...). The parameter type for `compose()` layers — the head codec defines `T`, subsequent layers are byte transformers.
 
 ### ContentType
 

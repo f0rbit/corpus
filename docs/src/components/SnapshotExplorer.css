@@ -56,6 +56,11 @@
 	font-size: var(--text-xs);
 }
 
+.cx-snap .btn .icon {
+	display: inline-block;
+	vertical-align: middle;
+}
+
 .cx-snap-body {
 	display: grid;
 	grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
@@ -74,6 +79,11 @@
 .cx-snap-independent {
 	position: relative;
 	margin: 0;
+}
+
+/* The badges and icon are shorter than a line of text. */
+.cx-snap-summary {
+	min-height: 1lh;
 }
 
 .cx-snap-independent {

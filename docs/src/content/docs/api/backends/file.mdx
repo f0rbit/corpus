@@ -3,6 +3,8 @@ title: File System
 description: File-system storage backend for local persistence
 ---
 
+import Icon from "@f0rbit/ui/landing/Icon.astro";
+
 ```ts nocheck
 function create_file_backend(config: FileBackendConfig): Backend
 ```
@@ -191,13 +193,13 @@ if (!result.ok) {
 
 | Scenario | Recommended |
 |----------|-------------|
-| Local development | ✅ Yes |
-| CLI tools | ✅ Yes |
-| Desktop applications | ✅ Yes |
-| Single-server deployment | ✅ Yes |
-| Multi-server deployment | ❌ No (no replication) |
-| Serverless/Edge | ❌ No (use Cloudflare) |
-| High-write workloads | ⚠️ Consider (I/O bound) |
+| Local development | <Icon name="check" /> Yes |
+| CLI tools | <Icon name="check" /> Yes |
+| Desktop applications | <Icon name="check" /> Yes |
+| Single-server deployment | <Icon name="check" /> Yes |
+| Multi-server deployment | <Icon name="x" /> No (no replication) |
+| Serverless/Edge | <Icon name="x" /> No (use Cloudflare) |
+| High-write workloads | <Icon name="triangle-alert" /> Consider (I/O bound) |
 
 ## Requirements
 

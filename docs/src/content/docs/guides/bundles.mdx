@@ -164,7 +164,7 @@ if (put.ok && !put.value.unchanged) {
 }
 ```
 
-With `entity_key` the comparison is scoped to that entity's latest snapshot, so one shared store can hold per-entity state. The comparison is against the latest snapshot only — reverting B → A still writes, by design; the full semantics live in the `PutOpts.if_changed` docs.
+With `entity_key` the comparison is scoped to that entity's latest snapshot, so one shared store can hold per-entity state. The comparison is against the latest snapshot only — reverting B to A still writes, by design; the full semantics live in the `PutOpts.if_changed` docs.
 
 ### 2. Skip unchanged at the destination
 
@@ -284,7 +284,7 @@ if (imported.ok) {
 
 Rules that hold for any verifier (built-in or custom):
 
-- **A verifier present ⇒ an unsigned manifest is rejected** (`signature_missing`), and the signature is checked before any data is read.
+- **With a verifier present, an unsigned manifest is rejected** (`signature_missing`), and the signature is checked before any data is read.
 - A custom verifier should return `bundle_rejected("signature_invalid")` for authenticity failures so an importer loop acks the bundle as **rejected** rather than retrying it; infrastructure errors (say, a keystore outage) may return any other error kind, which stops the drain without acking.
 - Verification failure messages never echo signature values or key material.
 

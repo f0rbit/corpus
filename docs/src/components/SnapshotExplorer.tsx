@@ -1,4 +1,4 @@
-import { Badge, Button, DiffView, JsonTree, Select, Timeline, type JsonValue } from "@f0rbit/ui";
+import { Badge, Button, DiffView, IconArrowRight, JsonTree, Select, Timeline, type JsonValue } from "@f0rbit/ui";
 import { For, Show, createSignal, createUniqueId } from "solid-js";
 import type { PromotionSnapshot } from "../demos/promotion";
 import "./SnapshotExplorer.css";
@@ -13,8 +13,16 @@ export type SnapshotExplorerProps = {
 };
 
 const PAIRS = [
-	{ text: "Staging → production", from: "v2", to: "v3" },
-	{ text: "Compare builds", from: "v0", to: "v1" },
+	{
+		text: () => (
+			<span>
+				Staging <IconArrowRight label="to" size={14} /> production
+			</span>
+		),
+		from: "v2",
+		to: "v3",
+	},
+	{ text: () => "Compare builds", from: "v0", to: "v1" },
 ];
 
 const INDEPENDENT = "v0";
@@ -107,7 +115,7 @@ export default function SnapshotExplorer(props: SnapshotExplorerProps) {
 									set_to(pair.to);
 								}}
 							>
-								{pair.text}
+								{pair.text()}
 							</Button>
 						)}
 					</For>
@@ -130,7 +138,7 @@ export default function SnapshotExplorer(props: SnapshotExplorerProps) {
 				<div class="cx-snap-delta">
 					<p class="cx-snap-summary" aria-live="polite" aria-atomic="true">
 						<Badge size="sm">{name(from())}</Badge>
-						<span>→</span>
+						<IconArrowRight label="to" size={14} />
 						<Badge size="sm" variant="info">
 							{name(to())}
 						</Badge>

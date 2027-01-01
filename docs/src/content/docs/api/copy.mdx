@@ -53,13 +53,13 @@ const result = await copy(
 );
 ```
 
-Within one run it collapses in-run duplicates to their oldest representative per entity group (candidates arrive oldest-first, so the first accepted version sets `existing` and every identical later candidate is filtered). See [Bundles → Stopping re-ships](/corpus/guides/bundles/#stopping-re-ships) for the layered producer/apply/filter recipe and a payload-comparing filter that ignores volatile fields.
+Within one run it collapses in-run duplicates to their oldest representative per entity group (candidates arrive oldest-first, so the first accepted version sets `existing` and every identical later candidate is filtered). See [Stopping re-ships](/corpus/guides/bundles/#stopping-re-ships) in the Bundles guide for the layered producer/apply/filter recipe and a payload-comparing filter that ignores volatile fields.
 
 ## `CopyOpts`
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `stores?` | `string[]` | Explicit store ids. Omitted ⇒ resolved via `source.metadata.list_stores()`; a source without enumeration is `invalid_config` telling you to pass `stores`. |
+| `stores?` | `string[]` | Explicit store ids. When omitted, resolved via `source.metadata.list_stores()`; a source without enumeration is `invalid_config` telling you to pass `stores`. |
 | `tags?` | `string[]` | Only versions carrying ALL of these tags (same semantics as `ListOpts.tags`). With `observations: true`, only rows whose `source_version` is among the listed versions (an SQL-side filter, applied before any storage-level limit). |
 | `after?` | `Date` | Only copy versions whose `created_at` is **strictly after** this instant — **exclusive** (`created_at > after`, mirrored by SQL `gt` in the D1 layer). With `observations: true`, the same `>` applies to the observation query's `created_after`, so snapshots and their observations select against the same clock. For incremental export, set `after` to the previous bundle's max `created_at` (those versions were already exported); the only miss is a write landing in that same millisecond after the previous listing, and passing `after` 1 ms earlier is safe because apply is idempotent. |
 | `before?` | `Date` | Only versions whose `created_at` is **strictly before** this instant — **exclusive** (`created_at < before`). Mirrored by the observation query's `created_before`. |
@@ -129,4 +129,4 @@ if (tracker.errors.length > 0) console.error(`source listing failed: ${tracker.e
 
 A destination-side silent listing failure cannot lose data on the batched path (a hidden existing row collides by id inside `apply_batch` and fails loudly; a hidden snapshot version is re-copied idempotently or caught by the empty-listing probe above).
 
-One caveat: a custom `data_key_fn` layout lands at the destination with the **source's** keys, which can alias onto one destination file name via the file backend's `/` → `_` mapping — the backend rejects the second put with `storage_error` rather than overwriting. The default `${store_id}/${content_hash}` layout never collides.
+One caveat: a custom `data_key_fn` layout lands at the destination with the **source's** keys, which can alias onto one destination file name via the file backend's mapping of `/` to `_` — the backend rejects the second put with `storage_error` rather than overwriting. The default `${store_id}/${content_hash}` layout never collides.

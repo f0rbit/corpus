@@ -8,7 +8,7 @@ import { SettingTrace } from '@f0rbit/ui';
 import { staging_bucket } from '../../../demos/staging-bucket';
 import '../../../components/ConfigExample.css';
 
-The CLI discovers connection parameters in order of precedence: explicit flags → config file → `CORPUS_D1_DATABASE_ID` / `CORPUS_R2_BUCKET` environment variables → wrangler sniffing. For metadata-only commands (`stores`, `versions`, `show`, `lineage`), you can work with just environment variables. Only `cat` with codec-based decoding and `clone` require a config file.
+The CLI discovers connection parameters in order of precedence: explicit flags, then the config file, then the `CORPUS_D1_DATABASE_ID` / `CORPUS_R2_BUCKET` environment variables, then wrangler sniffing. For metadata-only commands (`stores`, `versions`, `show`, `lineage`), you can work with just environment variables. Only `cat` with codec-based decoding and `clone` require a config file.
 
 ## Discovery precedence
 
@@ -32,7 +32,7 @@ A wrangler `database_id` that isn't a UUID (e.g. an SST/IaC placeholder like `pl
 `--env staging` overrides `default_env: 'remote'`. The shell sets `CORPUS_R2_BUCKET` to `my-bucket`, and no wrangler bucket is set.
 
 <div class="not-content cx-trace">
-  <p class="cx-trace-absent">Not set · wrangler.toml → bucket_name</p>
+  <p class="cx-trace-absent">Not set · bucket_name in wrangler.toml</p>
   <SettingTrace label="R2 bucket" settingKey="environments.staging.bucket" layers={staging_bucket.layers} text={{ from: "from {name}" }} />
 </div>
 
