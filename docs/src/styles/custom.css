@@ -1,74 +1,6 @@
-@import "@f0rbit/ui/styles";
-@import "@f0rbit/ui/styles/starlight";
+/* docsKit adds @f0rbit/ui/styles and the shared docs styles itself: don't import either here. */
 
-/* Header title styling */
-.site-title {
-	gap: var(--space-xs);
-	margin-left: calc(-1 * var(--space-sm));
-}
-
-.site-title span {
-	font-size: var(--text-sm);
-	color: var(--fg-muted);
-	transition: color var(--transition);
-}
-
-.site-title:hover span {
-	color: var(--fg);
-}
-
-/* Logo icon - match text color using opacity */
-.site-title img {
-	opacity: 0.6;
-	transition: opacity var(--transition);
-}
-
-.site-title:hover img {
-	opacity: 1;
-}
-
-/* Logo icon - invert in dark mode */
-:root[data-theme="dark"] .site-title img {
-	filter: invert(1);
-}
-
-/*
- * Temporary, until the docs kit replaces this stylesheet. Starlight now ships its palette in cascade
- * layers, so the ui mapping above started to beat its light theme. Hand those colours back.
- */
-:root[data-theme="light"] {
-	--sl-color-accent-low: revert-layer;
-	--sl-color-accent: revert-layer;
-	--sl-color-accent-high: revert-layer;
-	--sl-color-text-accent: revert-layer;
-	--sl-color-white: revert-layer;
-	--sl-color-gray-1: revert-layer;
-	--sl-color-gray-2: revert-layer;
-	--sl-color-gray-3: revert-layer;
-	--sl-color-gray-4: revert-layer;
-	--sl-color-gray-5: revert-layer;
-	--sl-color-gray-6: revert-layer;
-	--sl-color-black: revert-layer;
-	--sl-color-bg-nav: revert-layer;
-	--sl-color-hairline-light: revert-layer;
-}
-
-/* ui's `.group-label` eyebrow utility also matches Starlight's sidebar group names. */
-.sidebar-content .group-label {
-	letter-spacing: normal;
-	line-height: inherit;
-	text-transform: none;
-}
-
-/* The landing and "Next Steps" markup predates ui 1.4.2's layout for these class names. */
-.landing-section .section-header {
-	display: block;
-}
-
-.landing-section .section-subtitle {
-	line-height: inherit;
-}
-
+/* The `.card` markup in the guides predates the ui library's layout for these class names. */
 .card {
 	display: block;
 }
@@ -81,10 +13,17 @@
 	font-weight: 600;
 }
 
-/* The ui rule's 25rem table of contents now takes effect and squeezes code blocks on laptop widths. */
-@media (min-width: 72rem) and (max-width: 99.99rem) {
-	.right-sidebar-container,
-	.right-sidebar-panel .sl-container {
-		width: 14rem;
-	}
+/* Components inherit line height, and the kit's article text is tighter. */
+.setting-trace {
+	line-height: 1.75;
+}
+
+/* Starlight's prose spacing is for text, not for the parts of the guides' card grids and steppers. */
+.sl-markdown-content :is(.grid, .stepper) :not(code) {
+	margin-top: 0;
+}
+
+/* Starlight's spacing skips links, so a card link on its own would touch what precedes it. */
+.sl-markdown-content > * + a.card {
+	margin-top: var(--space-ms);
 }

@@ -1,24 +1,34 @@
 import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
 import solidJs from '@astrojs/solid-js';
+import { docsKit } from '@f0rbit/ui/starlight';
+
+const github = 'https://github.com/f0rbit/corpus';
 
 export default defineConfig({
-  // Keep the pre-Astro 7 whitespace and scoped-style specificity.
-  compressHTML: true,
-  scopedStyleStrategy: 'where',
   integrations: [
     solidJs(),
     starlight({
       title: '@f0rbit/corpus',
       description: 'Functional snapshotting library for TypeScript',
-      logo: {
-        src: './src/assets/logo.svg',
-      },
-      social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/f0rbit/corpus' }],
+      plugins: [
+        docsKit({
+          name: '@f0rbit/corpus',
+          mark: './src/assets/logo.svg',
+          package: '../package.json',
+          links: [
+            { label: 'GitHub', href: github },
+            { label: 'Docs', href: '/getting-started/' },
+          ],
+          // A static GitHub Pages build has no runtime env; pk_* ingest keys are write-only.
+          analytics: {
+            project: 'project_48a94a81-b0ef-4bc9-b7f9-c1d08dae78f5',
+            key: 'pk_project4_d0b2f338464827cc064fae49',
+          },
+        }),
+      ],
+      social: [{ icon: 'github', label: 'GitHub', href: github }],
       customCss: ['./src/styles/custom.css'],
-      components: {
-        Head: './src/components/Head.astro',
-      },
       head: [
         {
           tag: 'meta',

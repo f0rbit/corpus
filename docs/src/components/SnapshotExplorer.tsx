@@ -3,19 +3,14 @@ import { For, Show, createSignal, createUniqueId } from "solid-js";
 import type { PromotionSnapshot } from "../demos/promotion";
 import "./SnapshotExplorer.css";
 
-// UI-1.5.0:
-// - DiffView: add `lineNumbers={false}`.
-// - JsonTree: add `wrap`, and delete the marked rules in SnapshotExplorer.css.
-
-type Data = {
+export type SnapshotExplorerProps = {
 	/** `build_promotion()`'s snapshots: v0 to v3. */
 	snapshots: PromotionSnapshot[];
 	/** The production lineage, newest first. v0 is not in it. */
 	lineage: string[];
+	/** `hero` drops the frame and heading: the landing page's hero block draws both. */
+	variant?: "full" | "hero";
 };
-
-export type SnapshotExplorerProps = Data &
-	({ variant?: "full"; href?: never } | { variant: "hero"; /** The Version sets page. */ href: string });
 
 const PAIRS = [
 	{ text: "Staging → production", from: "v2", to: "v3" },
@@ -79,24 +74,19 @@ export default function SnapshotExplorer(props: SnapshotExplorerProps) {
 	);
 
 	return (
-		<section class={["cx-snap", "not-content", { "cx-snap-hero": hero() }]} aria-labelledby={title_id}>
-			<div class="cx-snap-head">
+		<section
+			class={["cx-snap", "not-content", { "cx-snap-hero": hero() }]}
+			aria-labelledby={hero() ? undefined : title_id}
+			aria-label={hero() ? "Snapshot comparison" : undefined}
+		>
+			<Show when={!hero()}>
 				<div class="cx-snap-heading">
-					{hero() ? (
-						<h2 id={title_id} class="cx-snap-title">
-							{props.snapshots[0].manifest.package}
-						</h2>
-					) : (
-						<h3 id={title_id} class="cx-snap-title">
-							{props.snapshots[0].manifest.package}
-						</h3>
-					)}
+					<h3 id={title_id} class="cx-snap-title">
+						{props.snapshots[0].manifest.package}
+					</h3>
 					<small>Snapshot lineage</small>
 				</div>
-				<Show when={props.href}>
-					<a href={props.href}>Version sets →</a>
-				</Show>
-			</div>
+			</Show>
 
 			<div class="cx-snap-controls">
 				<Show when={!hero()}>
@@ -155,6 +145,7 @@ export default function SnapshotExplorer(props: SnapshotExplorerProps) {
 								before={artifact(from())}
 								after={artifact(to())}
 								copy={false}
+								lineNumbers={false}
 							/>
 						}
 					>
@@ -176,6 +167,7 @@ export default function SnapshotExplorer(props: SnapshotExplorerProps) {
 										rootName={`Snapshot · ${snapshot.meta.version}`}
 										defaultExpandDepth={3}
 										copy={false}
+										wrap
 									/>
 								)}
 							</For>
