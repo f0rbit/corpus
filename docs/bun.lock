@@ -9,7 +9,7 @@
         "@astrojs/solid-js": "8.0.1",
         "@astrojs/starlight": "0.43.3",
         "@f0rbit/pulse-client": "^0.0.1",
-        "@f0rbit/ui": "1.4.2",
+        "@f0rbit/ui": "1.5.0",
         "@solidjs/web": "2.0.5",
         "astro": "7.5.2",
         "astro-expressive-code": "0.44.4",
@@ -150,7 +150,7 @@
 
     "@f0rbit/pulse-client": ["@f0rbit/pulse-client@0.0.1", "", { "peerDependencies": { "hono": "^4.0.0" }, "optionalPeers": ["hono"] }, "sha512-3cjOgezFwYXSkw1ub0jUqM9hvDf1sKMj9Lk7cChqKn2W6kIqaBsPVtIaJ+K2L1E5LSvJZDs20U5GUnN9yAB13g=="],
 
-    "@f0rbit/ui": ["@f0rbit/ui@1.4.2", "", { "peerDependencies": { "@solidjs/web": "^2.0.5", "solid-js": "^2.0.5" } }, "sha512-VKNNekINpFmTkPkMfm8cS4x8PdxMLEcwNprWKa030LCy0ilPZUhYrwyGDEf9S0Zf9r8FWc7hULvhGP+bbex5WA=="],
+    "@f0rbit/ui": ["@f0rbit/ui@1.5.0", "", { "peerDependencies": { "@astrojs/solid-js": "^8.0.0", "@astrojs/starlight": "^0.43.0", "@f0rbit/pulse-client": "^0.0.1", "@solidjs/web": "^2.0.5", "astro": "^7.2.10", "solid-js": "^2.0.5", "typescript": "^5.0.0 || ^6.0.0" }, "optionalPeers": ["@astrojs/solid-js", "@astrojs/starlight", "@f0rbit/pulse-client", "astro", "typescript"] }, "sha512-lLhmJXII6LKNrL03OoYI+zvAQ9ecdbGogF8rzkyIt21ZKOP67UkU98Bl2oXNnym71bdNPsMCjz6H66Tgk4r/Fg=="],
 
     "@img/colour": ["@img/colour@1.1.0", "", {}, "sha512-Td76q7j57o/tLVdgS746cYARfSyxk8iEfRxewL9h4OMzYhbW4TAcppl0mT4eyqXddh6L/jwoM75mo7ixa/pCeQ=="],
 
