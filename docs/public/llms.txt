@@ -21,7 +21,7 @@ Full docs for LLM consumption: https://f0rbit.github.io/corpus/llms-full.txt
 
 ### Overview
 - [Getting Started](https://f0rbit.github.io/corpus/getting-started/): Install Corpus and store your first versioned snapshot in under 5 minutes.
-- [@f0rbit/corpus](https://f0rbit.github.io/corpus/): A functional snapshotting library for TypeScript with versioned data storage, lineage tracking, and multiple backend support.
+- [Corpus | Versioned Data Store for TypeScript](https://f0rbit.github.io/corpus/): A functional snapshotting library for TypeScript with versioned data storage, lineage tracking, and multiple backend support.
 
 ### Api
 - [Cloudflare](https://f0rbit.github.io/corpus/api/backends/cloudflare/): Cloudflare Workers storage backend using D1 and R2

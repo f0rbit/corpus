@@ -27,7 +27,7 @@ Full docs for LLM consumption: https://f0rbit.github.io/corpus/llms-full.txt
 
 ### Overview
 - [Getting Started](https://f0rbit.github.io/corpus/getting-started/): Install Corpus and store your first versioned snapshot in under 5 minutes.
-- [@f0rbit/corpus](https://f0rbit.github.io/corpus/): A functional snapshotting library for TypeScript with versioned data storage, lineage tracking, and multiple backend support.
+- [Corpus | Versioned Data Store for TypeScript](https://f0rbit.github.io/corpus/): A functional snapshotting library for TypeScript with versioned data storage, lineage tracking, and multiple backend support.
 
 ### Api
 - [Cloudflare](https://f0rbit.github.io/corpus/api/backends/cloudflare/): Cloudflare Workers storage backend using D1 and R2
@@ -9296,38 +9296,140 @@ If you need lower-level access, `version_sets.store` is the underlying `Store<Ve
 
 ---
 
-### @f0rbit/corpus (index.mdx)
+### Corpus | Versioned Data Store for TypeScript (index.mdx)
 
 > A functional snapshotting library for TypeScript with versioned data storage, lineage tracking, and multiple backend support.
 
-import Hero from '../../components/landing/Hero.astro';
-import FeatureGrid from '../../components/landing/FeatureGrid.astro';
-import QuickStart from '../../components/landing/QuickStart.astro';
-import WhyCorpus from '../../components/landing/WhyCorpus.astro';
-import BackendComparison from '../../components/landing/BackendComparison.astro';
-import NextSteps from '../../components/landing/NextSteps.astro';
-import ScrollProgress from '../../components/landing/ScrollProgress.astro';
+import Mark from '@f0rbit/ui/starlight/Mark.astro';
+import Fact from '@f0rbit/ui/landing/Fact.astro';
+import FactList from '@f0rbit/ui/landing/FactList.astro';
+import Hero from '@f0rbit/ui/landing/Hero.astro';
+import Landing from '@f0rbit/ui/landing/Landing.astro';
+import LinkRows from '@f0rbit/ui/landing/LinkRows.astro';
+import Section from '@f0rbit/ui/landing/Section.astro';
+import Step from '@f0rbit/ui/landing/Step.astro';
+import Walkthrough from '@f0rbit/ui/landing/Walkthrough.astro';
+import SnapshotExplorer from '../../components/SnapshotExplorer';
+import { build_promotion } from '../../demos/promotion';
 
-<ScrollProgress />
-<div class="landing-page">
-  <Hero />
-  <FeatureGrid />
-  <QuickStart />
-  <WhyCorpus />
-  <BackendComparison />
-  <NextSteps />
-</div>
+export const promotion = await build_promotion().then((r) => (r.ok ? r.value : Promise.reject(new Error(`build_promotion failed: ${r.error.kind}`))));
 
-<style>{`
-  .landing-page {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    width: 100%;
-    max-width: 1000px;
-    margin: 0 auto;
-  }
-`}</style>
+<Landing>
+	<Hero
+		slot="hero"
+		title="corpus"
+		summary="The versioned data store for TypeScript. Track lineage, deduplicate content, extract structured observations."
+		start="#first-run"
+		links={[
+			{ label: "Documentation", href: "getting-started/" },
+			{ label: "Core features", href: "#features" },
+			{ label: "Backend comparison", href: "#subject" },
+		]}
+		example={{ title: promotion.snapshots[0].manifest.package, note: "Snapshot lineage", guide: { label: "Version sets", href: "guides/version-sets/" } }}
+	>
+		<Mark slot="mark" />
+		<div slot="demo">
+			<SnapshotExplorer client:visible variant="hero" snapshots={promotion.snapshots} lineage={promotion.lineage} />
+		</div>
+	</Hero>
+
+	<Section slot="first-run" id="first-run" title="First run">
+		<Walkthrough guide={{ label: "Read the full walkthrough", href: "getting-started/" }}>
+			<Step title="Install corpus and Zod">
+
+Start with the in-memory backend. It needs no credentials.
+
+```sh
+bun add @f0rbit/corpus zod@^4
+```
+
+			</Step>
+			<Step title="Define the post schema">
+
+Save the following examples together in `posts.ts`.
+
+```ts
+import { z } from "zod"
+
+const PostSchema = z.object({
+  title: z.string(), body: z.string(), published: z.boolean(),
+  tags: z.array(z.string()).optional()
+})
+```
+
+			</Step>
+			<Step title="Register the posts store">
+
+The JSON codec checks the schema when it decodes a post.
+
+```ts
+import { create_corpus, create_memory_backend, define_store, json_codec } from "@f0rbit/corpus"
+
+const corpus = create_corpus()
+  .with_backend(create_memory_backend())
+  .with_store(define_store("posts", json_codec(PostSchema)))
+  .build()
+```
+
+			</Step>
+			<Step title="Save a snapshot">
+
+Run `bun posts.ts` to print the new version and content hash.
+
+```ts
+const result = await corpus.stores.posts.put({
+  title: "Hello World", body: "My first post using Corpus.",
+  published: true, tags: ["intro", "getting-started"]
+})
+if (result.ok) console.log(result.value.version, result.value.content_hash)
+```
+
+			</Step>
+		</Walkthrough>
+	</Section>
+
+	<Section slot="features" id="features" title="Core features">
+		<FactList>
+			<Fact term="Type-safe stores">Define stores with Zod schemas. TypeScript infers the write type, and the JSON codec validates data on decode.</Fact>
+			<Fact term="Content deduplication">Automatic SHA-256 hashing. Store the same data twice and keep one copy of the bytes.</Fact>
+			<Fact term="Lineage tracking">Link snapshots with parent references. Build complete data provenance graphs.</Fact>
+			<Fact term="Observations">Extract structured facts from documents. Track their sources and check for stale observations with <code>is_stale</code>.</Fact>
+		</FactList>
+	</Section>
+
+	<Section slot="why" id="why" title="Why Corpus?">
+		<FactList>
+			<Fact term="Errors as values">Store reads and writes return <code>Result&lt;T, CorpusError&gt;</code>. Match on the error instead of catching exceptions.</Fact>
+			<Fact term="Functional composition">Use an immutable builder for setup and pure functions for operations. Compose backends, stores and observations without shared builder state.</Fact>
+			<Fact term="Local-first storage">Start in memory, persist to disk, then move to Cloudflare. The store API stays the same.</Fact>
+			<Fact term="Pluggable backends">Combine storage layers for caching and replication. See the four backend choices below.</Fact>
+		</FactList>
+	</Section>
+
+	<Section slot="reference" id="subject" title="Backend comparison">
+		<table>
+			<thead><tr><th scope="col">Backend</th><th scope="col">Storage</th><th scope="col">Best for</th></tr></thead>
+			<tbody>
+				<tr><th scope="row">Memory</th><td>In-memory</td><td>Testing, prototyping</td></tr>
+				<tr><th scope="row">File</th><td>Local disk</td><td>Development, desktop apps</td></tr>
+				<tr><th scope="row">Cloudflare</th><td>D1 + R2</td><td>Production, global distribution</td></tr>
+				<tr><th scope="row">Layered</th><td>Composite</td><td>Caching, replication, migration</td></tr>
+			</tbody>
+		</table>
+		<p>Access Cloudflare from Bun with the remote D1 and R2 adapter. <a href="/corpus/cli/configuration/">CLI configuration <span aria-hidden="true">→</span></a></p>
+	</Section>
+
+	<Section slot="next" id="next" title="Next steps">
+		<LinkRows
+			rows={[
+				{ title: "Getting started", href: "getting-started/", detail: "Set up your first Corpus project." },
+				{ title: "Storage backends", href: "guides/backends/", detail: "Choose the right backend for your use case." },
+				{ title: "Observations guide", href: "guides/observations/", detail: "Extract structured facts from your data." },
+				{ title: "API reference", href: "api/core/create-corpus/", detail: "Full API documentation." },
+			]}
+		/>
+	</Section>
+</Landing>
 
 ---
 
