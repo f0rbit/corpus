@@ -1,0 +1,48 @@
+/* The worked SettingTrace example on CLI Configuration. ui's cells are nowrap; these wrap them. */
+.cx-trace-absent {
+	margin: 0 0 var(--space-md);
+	padding: var(--space-ms) var(--space-md);
+	border-radius: var(--radius);
+	background: var(--bg-alt);
+	color: var(--fg-subtle);
+	font-size: var(--text-xs);
+}
+
+.cx-trace .setting-trace-table :is(tbody, tfoot) :is(td, th) {
+	white-space: normal;
+	overflow-wrap: anywhere;
+}
+
+.cx-trace .setting-trace-table td.setting-trace-status {
+	white-space: nowrap;
+}
+
+.cx-trace .setting-trace-scope {
+	display: block;
+}
+
+.cx-trace .setting-trace-table .setting-trace-setby {
+	max-width: 13rem;
+}
+
+.cx-trace .setting-trace-table td.setting-trace-value {
+	font-size: var(--text-xs);
+}
+
+.cx-trace .setting-trace-table tfoot td.setting-trace-value {
+	font-size: var(--text-sm);
+}
+
+@media (max-width: 600px) {
+	.cx-trace .setting-trace-table :is(tbody, tfoot) :is(td, th) {
+		padding: var(--space-ms) var(--space-xs);
+	}
+
+	.cx-trace .setting-trace-table th[scope="row"] {
+		width: 36%;
+	}
+
+	.cx-trace .setting-trace-table .setting-trace-setby {
+		display: none;
+	}
+}

@@ -211,4 +211,4 @@ const gen = testing.arb(EffectsSchema);
 
 ## Registrar Modules
 
-For sharing arbitraries across packages, see [Vending](./vending.mdx). The core idea: each package declares a `register.js` file in `package.json` that calls `testing.arbitrary()` and `testing.failure()`, and the registry auto-loads them.
+For sharing arbitraries across packages, see [Vending](/corpus/testing/vending/). The core idea: each package declares a `register.js` file in `package.json` that calls `testing.arbitrary()` and `testing.failure()`, and the registry auto-loads them.

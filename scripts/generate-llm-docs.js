@@ -160,6 +160,13 @@ const extractFrontmatter = (mdxContent) => {
 
 const stripFrontmatter = (mdxContent) => mdxContent.replace(/^---\n[\s\S]*?\n---\n?/, "");
 
+// A labelled icon reads as its label; an unlabelled one only decorates the words beside it.
+const stripIcons = (mdx) =>
+	mdx
+		.replace(/^import Icon from .*\n/gm, "")
+		.replace(/<Icon\b[^>]*?\blabel="([^"]*)"[^>]*?\/>/g, "$1")
+		.replace(/<Icon\b[^>]*?\/> ?/g, "");
+
 const getMdxDocs = () => {
 	const docs = [];
 	const walkDir = (dir, basePath = "") => {
@@ -180,7 +187,7 @@ const getMdxDocs = () => {
 					url: `${docsSite}/${slug ? `${slug}/` : ""}`,
 					title: frontmatter.title || (slug === "" ? pkg.name : entry.name.replace(".mdx", "")),
 					description: frontmatter.description || "",
-					body: stripFrontmatter(content).trim(),
+					body: stripIcons(stripFrontmatter(content)).trim(),
 				});
 			}
 		}

@@ -1,0 +1,194 @@
+.cx-snap {
+	container: cx-snap / inline-size;
+	display: grid;
+	gap: var(--space-md);
+	width: 100%;
+	padding: var(--space-ml);
+	border: 1px solid var(--border-card);
+	border-radius: var(--radius-lg);
+	/* Components inherit this; the kit's article and landing text is tighter. */
+	line-height: 1.75;
+}
+
+.cx-snap.cx-snap-hero {
+	padding: 0;
+	border: 0;
+}
+
+.cx-snap-heading,
+.cx-snap-controls,
+.cx-snap-selects,
+.cx-snap-pairs,
+.cx-snap-summary {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--space-ms);
+}
+
+.cx-snap-controls {
+	justify-content: space-between;
+}
+
+.cx-snap-heading {
+	gap: var(--space-xs) var(--space-md);
+}
+
+.cx-snap .cx-snap-title {
+	margin: 0;
+	font-size: var(--text-sm);
+	line-height: var(--text-sm-lh);
+}
+
+.cx-snap small {
+	font-size: var(--text-xs);
+	color: var(--fg-subtle);
+}
+
+.cx-snap-selects label {
+	display: grid;
+	flex: 1;
+	gap: var(--space-xs);
+	font-size: var(--text-xs);
+}
+
+.cx-snap .btn {
+	font-size: var(--text-xs);
+}
+
+.cx-snap .btn .icon {
+	display: inline-block;
+	vertical-align: middle;
+}
+
+.cx-snap-body {
+	display: grid;
+	grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+	align-items: start;
+	gap: var(--space-ml);
+}
+
+.cx-snap-history,
+.cx-snap-delta {
+	display: grid;
+	gap: var(--space-md);
+	min-width: 0;
+}
+
+.cx-snap-summary,
+.cx-snap-independent {
+	position: relative;
+	margin: 0;
+}
+
+/* The badges and icon are shorter than a line of text. */
+.cx-snap-summary {
+	min-height: 1lh;
+}
+
+.cx-snap-independent {
+	font-size: var(--text-xs);
+	color: var(--fg-subtle);
+}
+
+.cx-snap-independent.cx-snap-chosen {
+	color: var(--success-fg);
+}
+
+.cx-snap-same {
+	display: grid;
+	padding: var(--space-md);
+	border-radius: var(--radius);
+	background: var(--success-bg);
+	color: var(--success-fg);
+	font-size: var(--text-sm);
+}
+
+.cx-snap .timeline-title {
+	font-size: var(--text-sm);
+	font-weight: var(--font-semibold);
+}
+
+.cx-snap .timeline-timestamp {
+	font: var(--text-xs) / var(--text-xs-lh) var(--font-mono);
+	color: var(--fg-subtle);
+	overflow-wrap: anywhere;
+}
+
+.cx-snap .timeline-item {
+	padding-bottom: var(--space-md);
+}
+
+.cx-snap .timeline-item:last-child {
+	padding-bottom: 0;
+}
+
+.cx-snap .timeline-content {
+	position: relative;
+	padding-bottom: 0;
+}
+
+.cx-snap .timeline-indicator {
+	padding-top: var(--space-xs);
+}
+
+.cx-snap .timeline-item:not(.timeline-item-success) .timeline-dot {
+	background: var(--fg-faint);
+}
+
+.cx-snap .timeline-description {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+	white-space: nowrap;
+}
+
+.cx-snap .diff-view-table td.diff-code {
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+.cx-snap .diff-view-file {
+	white-space: normal;
+	overflow-wrap: anywhere;
+}
+
+/* ui marks a focused select with its border colour only, which is faint in light. */
+.cx-snap .select:focus-visible {
+	outline: 2px solid var(--focus);
+	outline-offset: 2px;
+}
+
+.cx-snap .json-tree {
+	font-size: var(--text-xs);
+}
+
+/* An open node's rows already show what its preview says. */
+.cx-snap .json-tree [aria-expanded="true"] > .tree-main .json-tree-preview {
+	display: none;
+}
+
+@container cx-snap (max-width: 615px) {
+	.cx-snap-body {
+		grid-template-columns: minmax(0, 1fr);
+		gap: var(--space-md);
+	}
+
+	.cx-snap-selects label {
+		flex-basis: 8rem;
+	}
+}
+
+@media (max-width: 600px) {
+	.cx-snap {
+		padding: var(--space-md);
+	}
+}
+
+@media (scripting: none) {
+	.cx-snap .cx-snap-controls {
+		display: none;
+	}
+}

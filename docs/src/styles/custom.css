@@ -1,33 +1,42 @@
-@import "@f0rbit/ui/styles";
-@import "@f0rbit/ui/styles/starlight";
+/* docsKit adds @f0rbit/ui/styles and the shared docs styles itself: don't import either here. */
 
-/* Header title styling */
-.site-title {
-	gap: var(--space-xs);
-	margin-left: calc(-1 * var(--space-sm));
+/* The `.card` markup in the guides predates the ui library's layout for these class names. */
+.card {
+	display: block;
 }
 
-.site-title span {
-	font-size: var(--text-sm);
-	color: var(--fg-muted);
-	transition: color var(--transition);
+.card:not(.card-flat) {
+	box-shadow: var(--shadow);
 }
 
-.site-title:hover span {
-	color: var(--fg);
+.card-title {
+	font-weight: 600;
 }
 
-/* Logo icon - match text color using opacity */
-.site-title img {
-	opacity: 0.6;
-	transition: opacity var(--transition);
+/* The yes, no and caveat marks in the comparison tables keep their colour. */
+td .docs-icon[data-icon="check"] {
+	color: var(--success-fg);
 }
 
-.site-title:hover img {
-	opacity: 1;
+td .docs-icon[data-icon="x"] {
+	color: var(--error-fg);
 }
 
-/* Logo icon - invert in dark mode */
-:root[data-theme="dark"] .site-title img {
-	filter: invert(1);
+td .docs-icon[data-icon="triangle-alert"] {
+	color: var(--warning-fg);
+}
+
+/* Components inherit line height, and the kit's article text is tighter. */
+.setting-trace {
+	line-height: 1.75;
+}
+
+/* Starlight's prose spacing is for text, not for the parts of the guides' card grids and steppers. */
+.sl-markdown-content :is(.grid, .stepper) :not(code) {
+	margin-top: 0;
+}
+
+/* Starlight's spacing skips links, so a card link on its own would touch what precedes it. */
+.sl-markdown-content > * + a.card {
+	margin-top: var(--space-ms);
 }

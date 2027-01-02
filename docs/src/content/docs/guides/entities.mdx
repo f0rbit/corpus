@@ -5,7 +5,7 @@ description: Hold many entities in one store with entity_key — latest-per-enti
 
 import { Aside } from '@astrojs/starlight/components';
 
-A store normally has one "latest" snapshot. A crawl → extract → diff pipeline needs more: one store per *source type* (say `pages`), holding the history of many entities (one per URL, company, repository…). Setting an `entity_key` on each snapshot makes "latest", `if_changed`, observation queries and `is_stale` all work **per entity**, without a store id per entity.
+A store normally has one "latest" snapshot. A pipeline that crawls, extracts and then diffs needs more: one store per *source type* (say `pages`), holding the history of many entities (one per URL, company, repository…). Setting an `entity_key` on each snapshot makes "latest", `if_changed`, observation queries and `is_stale` all work **per entity**, without a store id per entity.
 
 ## The pattern
 

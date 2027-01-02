@@ -3,6 +3,8 @@ title: Cloudflare
 description: Cloudflare Workers storage backend using D1 and R2
 ---
 
+import Icon from "@f0rbit/ui/landing/Icon.astro";
+
 ```ts nocheck
 function create_cloudflare_backend(config: CloudflareBackendConfig): Backend
 ```
@@ -230,10 +232,10 @@ export default {
 Always import from `@f0rbit/corpus/cloudflare` when deploying to Workers:
 
 ```ts nocheck
-// ✅ Correct - Cloudflare-compatible, excludes Node.js code
+// Correct - Cloudflare-compatible, excludes Node.js code
 import { ... } from '@f0rbit/corpus/cloudflare'
 
-// ❌ Wrong - includes file backend with Node.js dependencies
+// Wrong - includes file backend with Node.js dependencies
 import { ... } from '@f0rbit/corpus'
 ```
 
@@ -267,12 +269,12 @@ if (!result.ok) {
 
 | Scenario | Recommended |
 |----------|-------------|
-| Cloudflare Workers | ✅ Yes |
-| Production workloads | ✅ Yes |
-| Global applications | ✅ Yes |
-| High availability needs | ✅ Yes |
-| Local development | ⚠️ Use Memory for tests |
-| Non-Cloudflare hosting | ❌ No |
+| Cloudflare Workers | <Icon name="check" /> Yes |
+| Production workloads | <Icon name="check" /> Yes |
+| Global applications | <Icon name="check" /> Yes |
+| High availability needs | <Icon name="check" /> Yes |
+| Local development | <Icon name="triangle-alert" /> Use Memory for tests |
+| Non-Cloudflare hosting | <Icon name="x" /> No |
 
 ## Performance Tips
 

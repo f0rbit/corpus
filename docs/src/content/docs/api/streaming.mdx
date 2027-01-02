@@ -25,7 +25,7 @@ type StreamableValue = string | Uint8Array
 
 Structured values (e.g. `User` validated by Zod) cannot stream — the codec needs the full document to validate.
 
-A codec is streamable when it ships the optional `encode_stream` / `decode_stream` methods on the [`Codec<T>`](/corpus/api/codecs#composing-and-streaming-codecs) interface. Built-in codec coverage:
+A codec is streamable when it ships the optional `encode_stream` / `decode_stream` methods on the [`Codec<T>`](/corpus/api/codecs#codec) interface. Built-in codec coverage:
 
 | Codec | encode_stream | decode_stream |
 |---|---|---|
@@ -139,7 +139,7 @@ The same gating applies to compositions through [`compose()`](/corpus/api/codecs
 Streamability composes structurally. `compose(text_codec(), gzip_codec())` keeps both `encode_stream` and `decode_stream` because every layer has them. `compose(text_codec(), encrypt_codec(key))` drops `decode_stream` because `encrypt_codec` doesn't ship it. The type system reflects this — see [Codecs: compose](/corpus/api/codecs#compose).
 
 <Aside type="caution" title="Performance: encode-side buffering through compose">
-  `compose()` decode pipes natively through layers (each layer's `decode_stream` is `ReadableStream → ReadableStream`). Encode is asymmetric: the `Codec<T>['encode_stream']` signature is value-to-stream, not stream-to-stream, so `compose()` buffers between layers on encode. For `compose(text_codec(), gzip_codec())`, the gzip layer materialises the full text-encoded bytes before compressing.
+  `compose()` decode pipes natively through layers (each layer's `decode_stream` takes a `ReadableStream` and returns another). Encode is asymmetric: the `Codec<T>['encode_stream']` signature is value-to-stream, not stream-to-stream, so `compose()` buffers between layers on encode. For `compose(text_codec(), gzip_codec())`, the gzip layer materialises the full text-encoded bytes before compressing.
 
   Acceptable for v1: `put_stream` already buffers the encoded output internally for content-hashing (see above). If this becomes a bottleneck, the planned fix is a layer-specific `pipe_encode_stream` method on `BytesCodec` — tracked in `.plans/streamed-reads.md` §2.3.
 </Aside>

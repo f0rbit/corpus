@@ -4,6 +4,10 @@ description: Immutable, content-addressed manifests tying together every artifac
 ---
 
 import { Aside } from '@astrojs/starlight/components';
+import SnapshotExplorer from '../../../components/SnapshotExplorer';
+import { build_promotion } from '../../../demos/promotion';
+
+export const promotion = await build_promotion().then((r) => (r.ok ? r.value : Promise.reject(new Error(`build_promotion failed: ${r.error.kind}`))));
 
 A **version set** is an immutable manifest that ties together every artifact making up a deployable version of a package: the worker bundle, optional static assets, a D1 migration plan, Durable Object migrations, an environment manifest, an infra plan, and an optional grants reference.
 
@@ -98,6 +102,10 @@ if (promoted.ok) {
 ```
 
 The package tag (`pkg:<name>`) is preserved automatically — you only pass the new environment / shape tags.
+
+Compare a promotion with a change to the worker bundle:
+
+<SnapshotExplorer client:load snapshots={promotion.snapshots} lineage={promotion.lineage} />
 
 ## Walking lineage
 

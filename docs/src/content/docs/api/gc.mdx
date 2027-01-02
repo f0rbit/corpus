@@ -132,9 +132,9 @@ type GcSummary = {
 
 A large gc run enumerates every store twice and deletes one blob per object — an easy way to blow a Worker's subrequest limit. Two options:
 
-- **Run gc from a laptop** against the same D1 + R2 deployment via the `@f0rbit/corpus/remote` entry point (the same backend the CLI's `clone remote` uses — see [CLI → Configuration](/corpus/cli/configuration/)) — no Worker involved.
+- **Run gc from a laptop** against the same D1 + R2 deployment via the `@f0rbit/corpus/remote` entry point (the same backend the CLI's `clone remote` uses — see [CLI configuration](/corpus/cli/configuration/)) — no Worker involved.
 - **Chunk `opts.stores`** across scheduled jobs so each invocation stays under the limit.
 
 ## After gc: re-ships resurrect
 
-`copy()` and `apply_bundle` treat "version id absent at dest" as "missing" — so replaying an old bundle (or re-running a `copy()` from a replica) **resurrects** versions gc deleted, unless a filter rejects them. See [Bundles → Stopping re-ships](/corpus/guides/bundles/#stopping-re-ships) for the newer-than filter recipe.
+`copy()` and `apply_bundle` treat "version id absent at dest" as "missing" — so replaying an old bundle (or re-running a `copy()` from a replica) **resurrects** versions gc deleted, unless a filter rejects them. See [Stopping re-ships](/corpus/guides/bundles/#stopping-re-ships) in the Bundles guide for the newer-than filter recipe.

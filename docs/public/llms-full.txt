@@ -27,7 +27,7 @@ Full docs for LLM consumption: https://f0rbit.github.io/corpus/llms-full.txt
 
 ### Overview
 - [Getting Started](https://f0rbit.github.io/corpus/getting-started/): Install Corpus and store your first versioned snapshot in under 5 minutes.
-- [@f0rbit/corpus](https://f0rbit.github.io/corpus/): A functional snapshotting library for TypeScript with versioned data storage, lineage tracking, and multiple backend support.
+- [Corpus | Versioned Data Store for TypeScript](https://f0rbit.github.io/corpus/): A functional snapshotting library for TypeScript with versioned data storage, lineage tracking, and multiple backend support.
 
 ### Api
 - [Cloudflare](https://f0rbit.github.io/corpus/api/backends/cloudflare/): Cloudflare Workers storage backend using D1 and R2
@@ -541,10 +541,10 @@ export default {
 Always import from `@f0rbit/corpus/cloudflare` when deploying to Workers:
 
 ```ts nocheck
-// ✅ Correct - Cloudflare-compatible, excludes Node.js code
+// Correct - Cloudflare-compatible, excludes Node.js code
 import { ... } from '@f0rbit/corpus/cloudflare'
 
-// ❌ Wrong - includes file backend with Node.js dependencies
+// Wrong - includes file backend with Node.js dependencies
 import { ... } from '@f0rbit/corpus'
 ```
 
@@ -578,12 +578,12 @@ if (!result.ok) {
 
 | Scenario | Recommended |
 |----------|-------------|
-| Cloudflare Workers | ✅ Yes |
-| Production workloads | ✅ Yes |
-| Global applications | ✅ Yes |
-| High availability needs | ✅ Yes |
-| Local development | ⚠️ Use Memory for tests |
-| Non-Cloudflare hosting | ❌ No |
+| Cloudflare Workers | Yes |
+| Production workloads | Yes |
+| Global applications | Yes |
+| High availability needs | Yes |
+| Local development | Use Memory for tests |
+| Non-Cloudflare hosting | No |
 
 ## Performance Tips
 
@@ -792,13 +792,13 @@ if (!result.ok) {
 
 | Scenario | Recommended |
 |----------|-------------|
-| Local development | ✅ Yes |
-| CLI tools | ✅ Yes |
-| Desktop applications | ✅ Yes |
-| Single-server deployment | ✅ Yes |
-| Multi-server deployment | ❌ No (no replication) |
-| Serverless/Edge | ❌ No (use Cloudflare) |
-| High-write workloads | ⚠️ Consider (I/O bound) |
+| Local development | Yes |
+| CLI tools | Yes |
+| Desktop applications | Yes |
+| Single-server deployment | Yes |
+| Multi-server deployment | No (no replication) |
+| Serverless/Edge | No (use Cloudflare) |
+| High-write workloads | Consider (I/O bound) |
 
 ## Requirements
 
@@ -1099,11 +1099,11 @@ For high-throughput scenarios:
 
 | Scenario | Recommended |
 |----------|-------------|
-| Add caching to slow backend | ✅ Yes |
-| Replicate for redundancy | ✅ Yes |
-| Migrate between backends | ✅ Yes |
-| Development + persistence | ✅ Yes |
-| Simple single-backend needs | ❌ Overkill |
+| Add caching to slow backend | Yes |
+| Replicate for redundancy | Yes |
+| Migrate between backends | Yes |
+| Development + persistence | Yes |
+| Simple single-backend needs | Overkill |
 
 ## See Also
 
@@ -1315,12 +1315,12 @@ it('tracks lineage across stores', async () => {
 
 | Scenario | Recommended |
 |----------|-------------|
-| Unit tests | ✅ Yes |
-| Integration tests | ✅ Yes |
-| Development/prototyping | ✅ Yes |
-| CLI tools (ephemeral) | ✅ Yes |
-| Production (data matters) | ❌ No |
-| Data needs to survive restart | ❌ No |
+| Unit tests | Yes |
+| Integration tests | Yes |
+| Development/prototyping | Yes |
+| CLI tools (ephemeral) | Yes |
+| Production (data matters) | No |
+| Data needs to survive restart | No |
 
 ## Performance Characteristics
 
@@ -1508,7 +1508,7 @@ Read and parse `manifest.json` at `root`. Errors: `manifest_missing` (no file), 
 open_bundle<M>(root: string, opts: OpenBundleOpts<M>): Promise<Result<VerifiedBundle<M>, CorpusError>>
 ```
 
-Full verification of an on-disk bundle. Read-only; the first failing check rejects the bundle with `bundle_rejected` (reason from the [rejection table](#bundle-reject-reasons)). Steps in order: manifest parse → `meta` validation → signature (when a `verifier` is set, before any data read) → store sets → per-store count/digest + snapshot invariants → every blob re-hashed (and content-type/decode-checked when a spec exists) → observations (ids, source stores, optional type allowlist, count/digest).
+Full verification of an on-disk bundle. Read-only; the first failing check rejects the bundle with `bundle_rejected` (reason from the [rejection table](#bundle-reject-reasons)). Steps in order: manifest parse, `meta` validation, signature (when a `verifier` is set, before any data read), store sets, per-store count/digest + snapshot invariants, every blob re-hashed (and content-type/decode-checked when a spec exists), then observations (ids, source stores, optional type allowlist, count/digest).
 
 `OpenBundleOpts<M>`:
 
@@ -1632,7 +1632,7 @@ Zod schema of the `.ack.json` record: `{ outcome, acked_at }`.
 drain<M, E = never>(transport: BundleTransport, dest: Backend, opts: DrainOpts<M, E>): Promise<Result<DrainSummary, CorpusError | E>>
 ```
 
-The importer loop. For each pending ref in `list_pending` order: `locate` → `open_bundle` → `apply_bundle` → `on_applied` → `ack(done)`. A `bundle_rejected` verification error acks `rejected` (reason + message) and the loop continues; **any other error kind stops the drain with no ack** — the bundle stays pending and is retried, so `on_applied` must be idempotent. `limit` (integer ≥ 1) bounds the number of bundles processed; an invalid `limit` is `invalid_config` before the transport is touched.
+The importer loop. For each pending ref in `list_pending` order: `locate`, `open_bundle`, `apply_bundle`, `on_applied`, then `ack(done)`. A `bundle_rejected` verification error acks `rejected` (reason + message) and the loop continues; **any other error kind stops the drain with no ack** — the bundle stays pending and is retried, so `on_applied` must be idempotent. `limit` (integer ≥ 1) bounds the number of bundles processed; an invalid `limit` is `invalid_config` before the transport is touched.
 
 `DrainOpts<M, E>`: `open` (forwarded to every `open_bundle`), `apply?` (`ApplyBundleOpts` without `stores` — a drain applies whole bundles; its `filter` forwards to `copy()` inside `apply_bundle`), `on_applied?` (`(bundle: VerifiedBundle<M>, summary: ApplySummary) => Promise<Result<void, E>>`), `limit?`. A filter throw/rejection surfaces as `copy()`'s `storage_error` (`operation: "copy.filter"`) — **not** a `bundle_rejected`, so the drain stops with no ack and the bundle stays pending for a later retry.
 
@@ -2100,7 +2100,7 @@ type Codec<T> = {
 type BytesCodec = Codec<Uint8Array>
 ```
 
-A codec layer that transforms bytes → bytes (gzip, encrypt, base64, ...). The parameter type for `compose()` layers — the head codec defines `T`, subsequent layers are byte transformers.
+A codec layer that transforms bytes to bytes (gzip, encrypt, base64, ...). The parameter type for `compose()` layers — the head codec defines `T`, subsequent layers are byte transformers.
 
 ### ContentType
 
@@ -2183,13 +2183,13 @@ const result = await copy(
 );
 ```
 
-Within one run it collapses in-run duplicates to their oldest representative per entity group (candidates arrive oldest-first, so the first accepted version sets `existing` and every identical later candidate is filtered). See [Bundles → Stopping re-ships](/corpus/guides/bundles/#stopping-re-ships) for the layered producer/apply/filter recipe and a payload-comparing filter that ignores volatile fields.
+Within one run it collapses in-run duplicates to their oldest representative per entity group (candidates arrive oldest-first, so the first accepted version sets `existing` and every identical later candidate is filtered). See [Stopping re-ships](/corpus/guides/bundles/#stopping-re-ships) in the Bundles guide for the layered producer/apply/filter recipe and a payload-comparing filter that ignores volatile fields.
 
 ## `CopyOpts`
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `stores?` | `string[]` | Explicit store ids. Omitted ⇒ resolved via `source.metadata.list_stores()`; a source without enumeration is `invalid_config` telling you to pass `stores`. |
+| `stores?` | `string[]` | Explicit store ids. When omitted, resolved via `source.metadata.list_stores()`; a source without enumeration is `invalid_config` telling you to pass `stores`. |
 | `tags?` | `string[]` | Only versions carrying ALL of these tags (same semantics as `ListOpts.tags`). With `observations: true`, only rows whose `source_version` is among the listed versions (an SQL-side filter, applied before any storage-level limit). |
 | `after?` | `Date` | Only copy versions whose `created_at` is **strictly after** this instant — **exclusive** (`created_at > after`, mirrored by SQL `gt` in the D1 layer). With `observations: true`, the same `>` applies to the observation query's `created_after`, so snapshots and their observations select against the same clock. For incremental export, set `after` to the previous bundle's max `created_at` (those versions were already exported); the only miss is a write landing in that same millisecond after the previous listing, and passing `after` 1 ms earlier is safe because apply is idempotent. |
 | `before?` | `Date` | Only versions whose `created_at` is **strictly before** this instant — **exclusive** (`created_at < before`). Mirrored by the observation query's `created_before`. |
@@ -2259,7 +2259,7 @@ if (tracker.errors.length > 0) console.error(`source listing failed: ${tracker.e
 
 A destination-side silent listing failure cannot lose data on the batched path (a hidden existing row collides by id inside `apply_batch` and fails loudly; a hidden snapshot version is re-copied idempotently or caught by the empty-listing probe above).
 
-One caveat: a custom `data_key_fn` layout lands at the destination with the **source's** keys, which can alias onto one destination file name via the file backend's `/` → `_` mapping — the backend rejects the second put with `storage_error` rather than overwriting. The default `${store_id}/${content_hash}` layout never collides.
+One caveat: a custom `data_key_fn` layout lands at the destination with the **source's** keys, which can alias onto one destination file name via the file backend's mapping of `/` to `_` — the backend rejects the second put with `storage_error` rather than overwriting. The default `${store_id}/${content_hash}` layout never collides.
 
 ---
 
@@ -3313,7 +3313,7 @@ type PutResult = SnapshotMeta & { deduplicated: boolean; unchanged: boolean }
 - `deduplicated` — the data blob already existed (any version), so no data was written.
 - `unchanged` — `if_changed` was set and the content matched the store's **latest** snapshot. Nothing was written (no data or metadata put, no `data_put`/`snapshot_put` events) and the meta returned is that of the existing latest version.
 
-`if_changed` compares only against the latest version, so reverting B → A still writes a new version. Inside `corpus.transaction`, the comparison uses the transaction-visible latest (in-tx puts and deletes included).
+`if_changed` compares only against the latest version, so reverting B to A still writes a new version. Inside `corpus.transaction`, the comparison uses the transaction-visible latest (in-tx puts and deletes included).
 
 ```ts
 const result = await store.put(config, { if_changed: true })
@@ -3646,8 +3646,8 @@ const report_partial = (ops_completed: number, ops_failed: number, cause: Error)
 
 Aside from transactions, `copy()` also consumes `apply_batch` when the destination has it: copied metadata commits in atomic chunks of `batch_size` (default 100) instead of one `metadata.put` per version, after all blobs for the chunk have been streamed to `data`. Note that `apply_batch` performs no event emission — a destination's `meta_put`/`data_put` events disappear on the batched path (the `on_progress` stream is unaffected), which is fine: batch commits are bulk replicas, not per-snapshot writes.
 
-- `meta_put` → `metadata.delete`
-- `data_put` → `data.delete` (best-effort; data is content-addressed)
+- `meta_put` is undone with `metadata.delete`
+- `data_put` is undone with `data.delete` (best-effort; data is content-addressed)
 - `meta_delete` / `observation_delete` can't be undone, so any that already applied turn the result into `partial_commit`
 
 If every undo succeeds, the transaction returns `transaction_aborted`; if any undo fails, `partial_commit`. Observation ops always fail on this path (`observation ops in transactions require backend.apply_batch`), so **a backend that supports observations inside transactions must implement `apply_batch`**. The fallback is a safety net for simple stores, not a transaction.
@@ -3987,12 +3987,12 @@ type GcSummary = {
 
 A large gc run enumerates every store twice and deletes one blob per object — an easy way to blow a Worker's subrequest limit. Two options:
 
-- **Run gc from a laptop** against the same D1 + R2 deployment via the `@f0rbit/corpus/remote` entry point (the same backend the CLI's `clone remote` uses — see [CLI → Configuration](/corpus/cli/configuration/)) — no Worker involved.
+- **Run gc from a laptop** against the same D1 + R2 deployment via the `@f0rbit/corpus/remote` entry point (the same backend the CLI's `clone remote` uses — see [CLI configuration](/corpus/cli/configuration/)) — no Worker involved.
 - **Chunk `opts.stores`** across scheduled jobs so each invocation stays under the limit.
 
 ## After gc: re-ships resurrect
 
-`copy()` and `apply_bundle` treat "version id absent at dest" as "missing" — so replaying an old bundle (or re-running a `copy()` from a replica) **resurrects** versions gc deleted, unless a filter rejects them. See [Bundles → Stopping re-ships](/corpus/guides/bundles/#stopping-re-ships) for the newer-than filter recipe.
+`copy()` and `apply_bundle` treat "version id absent at dest" as "missing" — so replaying an old bundle (or re-running a `copy()` from a replica) **resurrects** versions gc deleted, unless a filter rejects them. See [Stopping re-ships](/corpus/guides/bundles/#stopping-re-ships) in the Bundles guide for the newer-than filter recipe.
 
 ---
 
@@ -4267,7 +4267,7 @@ type StreamableValue = string | Uint8Array
 
 Structured values (e.g. `User` validated by Zod) cannot stream — the codec needs the full document to validate.
 
-A codec is streamable when it ships the optional `encode_stream` / `decode_stream` methods on the [`Codec<T>`](/corpus/api/codecs#composing-and-streaming-codecs) interface. Built-in codec coverage:
+A codec is streamable when it ships the optional `encode_stream` / `decode_stream` methods on the [`Codec<T>`](/corpus/api/codecs#codec) interface. Built-in codec coverage:
 
 | Codec | encode_stream | decode_stream |
 |---|---|---|
@@ -4381,7 +4381,7 @@ The same gating applies to compositions through [`compose()`](/corpus/api/codecs
 Streamability composes structurally. `compose(text_codec(), gzip_codec())` keeps both `encode_stream` and `decode_stream` because every layer has them. `compose(text_codec(), encrypt_codec(key))` drops `decode_stream` because `encrypt_codec` doesn't ship it. The type system reflects this — see [Codecs: compose](/corpus/api/codecs#compose).
 
 <Aside type="caution" title="Performance: encode-side buffering through compose">
-  `compose()` decode pipes natively through layers (each layer's `decode_stream` is `ReadableStream → ReadableStream`). Encode is asymmetric: the `Codec<T>['encode_stream']` signature is value-to-stream, not stream-to-stream, so `compose()` buffers between layers on encode. For `compose(text_codec(), gzip_codec())`, the gzip layer materialises the full text-encoded bytes before compressing.
+  `compose()` decode pipes natively through layers (each layer's `decode_stream` takes a `ReadableStream` and returns another). Encode is asymmetric: the `Codec<T>['encode_stream']` signature is value-to-stream, not stream-to-stream, so `compose()` buffers between layers on encode. For `compose(text_codec(), gzip_codec())`, the gzip layer materialises the full text-encoded bytes before compressing.
 
   Acceptable for v1: `put_stream` already buffers the encoded output internally for content-hashing (see above). If this becomes a bottleneck, the planned fix is a layer-specific `pipe_encode_stream` method on `BytesCodec` — tracked in `.plans/streamed-reads.md` §2.3.
 </Aside>
@@ -4398,8 +4398,7 @@ Streamability composes structurally. `compose(text_codec(), gzip_codec())` keeps
 
 > Extended utilities for Result types, concurrency control, hashing, and versioning in Corpus.
 
-import { Aside } from '@astrojs/starlight/components';
-import { Tabs, TabList, Tab, TabPanel } from '@f0rbit/ui';
+import { Aside, Tabs, TabItem } from '@astrojs/starlight/components';
 
 The corpus library provides extended utilities for working with `Result<T, E>` types and managing concurrent async operations. These utilities enable explicit error handling without exceptions and controlled parallelism.
 
@@ -4634,14 +4633,8 @@ const avatar = await pipe(fetchUser(id))
 
 **Starting a pipeline:**
 
-<Tabs defaultValue="existing" client:load>
-<TabList client:load>
-<Tab value="existing" client:load>From existing Result</Tab>
-<Tab value="async" client:load>From async operation</Tab>
-<Tab value="try" client:load>From try block</Tab>
-<Tab value="fetch" client:load>From fetch</Tab>
-</TabList>
-<TabPanel value="existing" client:load>
+<Tabs>
+<TabItem label="From existing Result">
 ```typescript
 // From a sync Result
 const doubled = await pipe(ok(21))
@@ -4649,16 +4642,16 @@ const doubled = await pipe(ok(21))
   .result()
 // { ok: true, value: 42 }
 ```
-</TabPanel>
-<TabPanel value="async" client:load>
+</TabItem>
+<TabItem label="From async operation">
 ```typescript
 // From Promise<Result>
 const user = await pipe(fetchUser(id))
   .flat_map(u => fetchPermissions(u.id))
   .result()
 ```
-</TabPanel>
-<TabPanel value="try" client:load>
+</TabItem>
+<TabItem label="From try block">
 ```typescript
 // Wrap throwing code
 const data = await pipe.try(
@@ -4668,8 +4661,8 @@ const data = await pipe.try(
   .map(processData)
   .result()
 ```
-</TabPanel>
-<TabPanel value="fetch" client:load>
+</TabItem>
+<TabItem label="From fetch">
 ```typescript
 // Wrap fetch call
 const users = await pipe.fetch<User[], string>(
@@ -4680,7 +4673,7 @@ const users = await pipe.fetch<User[], string>(
   .map(users => users.filter(u => u.active))
   .unwrap_or([])
 ```
-</TabPanel>
+</TabItem>
 </Tabs>
 
 **Static constructors:**
@@ -4921,20 +4914,16 @@ The real power of these utilities emerges when you compose them together. The Re
 
 The most common pattern: get the first/last element, or `null` if the array is empty.
 
-<Tabs defaultValue="composable" client:load>
-<TabList client:load>
-<Tab value="composable" client:load>Composable</Tab>
-<Tab value="verbose" client:load>Verbose Alternative</Tab>
-</TabList>
-<TabPanel value="composable" client:load>
+<Tabs>
+<TabItem label="Composable">
 ```typescript
 import { first, last, to_nullable } from '@f0rbit/corpus'
 
 const head = to_nullable(first(items))     // T | null
 const tail = to_nullable(last(items))      // T | null
 ```
-</TabPanel>
-<TabPanel value="verbose" client:load>
+</TabItem>
+<TabItem label="Verbose Alternative">
 ```typescript
 // Without composition - manual .ok checks everywhere
 const result = first(items)
@@ -4943,27 +4932,23 @@ const head = result.ok ? result.value : null
 const result2 = last(items)
 const tail = result2.ok ? result2.value : null
 ```
-</TabPanel>
+</TabItem>
 </Tabs>
 
 ### Providing Fallback Values
 
 When you want a default value instead of `null`:
 
-<Tabs defaultValue="composable2" client:load>
-<TabList client:load>
-<Tab value="composable2" client:load>Composable</Tab>
-<Tab value="verbose2" client:load>Verbose Alternative</Tab>
-</TabList>
-<TabPanel value="composable2" client:load>
+<Tabs>
+<TabItem label="Composable">
 ```typescript
 import { first, last, to_fallback } from '@f0rbit/corpus'
 
 const primary = to_fallback(first(colors), 'gray')
 const latest = to_fallback(last(events), defaultEvent)
 ```
-</TabPanel>
-<TabPanel value="verbose2" client:load>
+</TabItem>
+<TabItem label="Verbose Alternative">
 ```typescript
 // Without composition
 const result = first(colors)
@@ -4972,7 +4957,7 @@ const primary = result.ok ? result.value : 'gray'
 const result2 = last(events)
 const latest = result2.ok ? result2.value : defaultEvent
 ```
-</TabPanel>
+</TabItem>
 </Tabs>
 
 ### Real-World Parsing Patterns
@@ -5319,7 +5304,7 @@ If you interrupt a clone mid-run (Ctrl+C), the next `corpus clone` invocation re
 - **Source**: Any backend (remote Cloudflare D1+R2, local file, memory)
 - **Destination**: File backend only
 
-Remote-to-remote (prod→staging, staging→file→prod) is not yet supported. File-to-remote (local→prod push) is deferred to a future version.
+Remote-to-remote (prod to staging, or staging to file to prod) is not yet supported. File-to-remote (a push from local to prod) is deferred to a future version.
 
 **Scope:**
 - Clones snapshots (versions + data) only. **Observations are not copied** by the CLI — see [Observations exclusion](#observations-exclusion).
@@ -5481,9 +5466,12 @@ corpus clone remote ./backup --env staging   # source is the "staging" environme
 
 > Configure backend connections, environments, and optional codec definitions.
 
-import { Aside, Tabs, TabItem } from '@astrojs/starlight/components';
+import { Aside, Code, Tabs, TabItem } from '@astrojs/starlight/components';
+import { SettingTrace } from '@f0rbit/ui';
+import { staging_bucket } from '../../../demos/staging-bucket';
+import '../../../components/ConfigExample.css';
 
-The CLI discovers connection parameters in order of precedence: explicit flags → config file → `CORPUS_D1_DATABASE_ID` / `CORPUS_R2_BUCKET` environment variables → wrangler sniffing. For metadata-only commands (`stores`, `versions`, `show`, `lineage`), you can work with just environment variables. Only `cat` with codec-based decoding and `clone` require a config file.
+The CLI discovers connection parameters in order of precedence: explicit flags, then the config file, then the `CORPUS_D1_DATABASE_ID` / `CORPUS_R2_BUCKET` environment variables, then wrangler sniffing. For metadata-only commands (`stores`, `versions`, `show`, `lineage`), you can work with just environment variables. Only `cat` with codec-based decoding and `clone` require a config file.
 
 ## Discovery precedence
 
@@ -5499,6 +5487,19 @@ For Cloudflare D1 and R2 connection details:
 **Highest precedence wins.** If `corpus.config.ts` defines an environment with a `database_id`, that value is used even if `wrangler.toml` lists candidates; `CORPUS_D1_DATABASE_ID` / `CORPUS_R2_BUCKET` in turn beat anything sniffed from wrangler.
 
 A wrangler `database_id` that isn't a UUID (e.g. an SST/IaC placeholder like `placeholder-will-be-set-by-sst`) is **not** a usable candidate. If nothing higher-precedence supplies a database id, the CLI fails with an error naming the wrangler file and the fix: set `CORPUS_D1_DATABASE_ID` or `database_id` in `corpus.config.ts`.
+
+### Example · choose the staging bucket
+
+<Code code={staging_bucket.command} lang="bash" />
+
+`--env staging` overrides `default_env: 'remote'`. The shell sets `CORPUS_R2_BUCKET` to `my-bucket`, and no wrangler bucket is set.
+
+<div class="not-content cx-trace">
+  <p class="cx-trace-absent">Not set · bucket_name in wrangler.toml</p>
+  <SettingTrace label="R2 bucket" settingKey="environments.staging.bucket" layers={staging_bucket.layers} text={{ from: "from {name}" }} />
+</div>
+
+The `staging` entry sets `bucket`, so the CLI ignores `CORPUS_R2_BUCKET`. The same order applies to D1 database IDs, but not to account IDs. `--env` chooses the entry and there is no bucket flag: `--config` picks the config file, and `--file` replaces the backend with a local one.
 
 ## corpus.config.ts
 
@@ -5795,7 +5796,7 @@ posts
 comments
 ```
 
-**--json output shape:**
+**`--json` output shape:**
 
 ```json
 {
@@ -5829,7 +5830,7 @@ corpus versions <store> --json              # Machine-readable
 `--after` and `--before` require a **full** ISO-8601 datetime (date + time + `Z` or offset, e.g. `2025-01-01T00:00:00Z`). A bare date like `2025-01-01` is rejected with an "invalid date" error.
 </Aside>
 
-**--json output shape:**
+**`--json` output shape:**
 
 ```json
 {
@@ -5862,7 +5863,7 @@ corpus show <store> <version> --observations # Include linked observations
 corpus show <store> <version> --json       # Machine-readable format
 ```
 
-**--json output shape:**
+**`--json` output shape:**
 
 ```json
 {
@@ -5905,7 +5906,7 @@ corpus cat <store> <version> --json  # Machine-readable (all modes)
 corpus cat <store> latest            # `latest` alias for most recent version
 ```
 
-**--json output shape:**
+**`--json` output shape:**
 
 All three modes produce the same JSON shape, with `encoding` indicating interpretation:
 
@@ -5938,7 +5939,7 @@ corpus lineage <store> <version> --json    # Machine-readable
 
 `<version>` may be `latest` (resolved like `cat`; `root.version` in `--json` is the resolved version). Renders an ASCII tree (default) or JSON with full parent metadata. Cycles are detected and marked `(cycle)` to prevent infinite output.
 
-**--json output shape:**
+**`--json` output shape:**
 
 ```json
 {
@@ -5978,7 +5979,7 @@ corpus clone <source> <dest> --json             # Machine-readable summary
 
 **Destination** must be a file path (v1 restriction): `corpus clone remote ./local-backup`
 
-**--json output shape:**
+**`--json` output shape:**
 
 ```json
 {
@@ -6258,8 +6259,7 @@ Drizzle ORM table definitions for the Corpus data model. Use when you need to qu
 
 > Learn about the different storage backends available in Corpus and when to use each one.
 
-import { Aside } from '@astrojs/starlight/components';
-import { Tabs, TabList, Tab, TabPanel } from '@f0rbit/ui';
+import { Aside, Tabs, TabItem } from '@astrojs/starlight/components';
 
 Corpus separates storage concerns into **backends** that implement the `Backend` interface. Each backend provides two clients:
 
@@ -6391,13 +6391,8 @@ const backend = create_layered_backend({
 
 **Use cases:**
 
-<Tabs defaultValue="caching" client:load>
-<TabList client:load>
-<Tab value="caching" client:load>Caching</Tab>
-<Tab value="migration" client:load>Migration</Tab>
-<Tab value="replication" client:load>Replication</Tab>
-</TabList>
-<TabPanel value="caching" client:load>
+<Tabs>
+<TabItem label="Caching">
 ```typescript
 // Fast reads from memory, persisted to disk
 const backend = create_layered_backend({
@@ -6405,8 +6400,8 @@ const backend = create_layered_backend({
   write: [memoryBackend, fileBackend],
 })
 ```
-</TabPanel>
-<TabPanel value="migration" client:load>
+</TabItem>
+<TabItem label="Migration">
 ```typescript
 // Read from old and new, write only to new
 const backend = create_layered_backend({
@@ -6414,8 +6409,8 @@ const backend = create_layered_backend({
   write: [newBackend],
 })
 ```
-</TabPanel>
-<TabPanel value="replication" client:load>
+</TabItem>
+<TabItem label="Replication">
 ```typescript
 // Write to multiple backends for redundancy
 const backend = create_layered_backend({
@@ -6423,7 +6418,7 @@ const backend = create_layered_backend({
   write: [primary, replica],
 })
 ```
-</TabPanel>
+</TabItem>
 </Tabs>
 
 ## Backend Comparison
@@ -6649,7 +6644,7 @@ if (put.ok && !put.value.unchanged) {
 }
 ```
 
-With `entity_key` the comparison is scoped to that entity's latest snapshot, so one shared store can hold per-entity state. The comparison is against the latest snapshot only — reverting B → A still writes, by design; the full semantics live in the `PutOpts.if_changed` docs.
+With `entity_key` the comparison is scoped to that entity's latest snapshot, so one shared store can hold per-entity state. The comparison is against the latest snapshot only — reverting B to A still writes, by design; the full semantics live in the `PutOpts.if_changed` docs.
 
 ### 2. Skip unchanged at the destination
 
@@ -6769,7 +6764,7 @@ if (imported.ok) {
 
 Rules that hold for any verifier (built-in or custom):
 
-- **A verifier present ⇒ an unsigned manifest is rejected** (`signature_missing`), and the signature is checked before any data is read.
+- **With a verifier present, an unsigned manifest is rejected** (`signature_missing`), and the signature is checked before any data is read.
 - A custom verifier should return `bundle_rejected("signature_invalid")` for authenticity failures so an importer loop acks the bundle as **rejected** rather than retrying it; infrastructure errors (say, a keystore outage) may return any other error kind, which stops the drain without acking.
 - Verification failure messages never echo signature values or key material.
 
@@ -6884,8 +6879,7 @@ If you build your own apply path (or any other one-way, content-addressed apply 
 
 > Deploy Corpus to Cloudflare Workers with D1 database and R2 object storage.
 
-import { Aside } from '@astrojs/starlight/components';
-import { Tabs, TabList, Tab, TabPanel } from '@f0rbit/ui';
+import { Aside, Tabs, TabItem } from '@astrojs/starlight/components';
 
 This guide covers deploying Corpus to Cloudflare Workers using D1 for metadata and R2 for data storage.
 
@@ -7129,23 +7123,19 @@ const bucket = new sst.cloudflare.Bucket(corpus.bucket.name)
 
 The `@f0rbit/corpus/cloudflare` entry point excludes the file backend (which requires Node.js APIs) for smaller bundle sizes in Workers:
 
-<Tabs defaultValue="cloudflare" client:load>
-<TabList client:load>
-<Tab value="cloudflare" client:load>Cloudflare Workers</Tab>
-<Tab value="node" client:load>Node.js / Bun</Tab>
-</TabList>
-<TabPanel value="cloudflare" client:load>
+<Tabs>
+<TabItem label="Cloudflare Workers">
 ```typescript
 // Smaller bundle, Workers-compatible
 import { create_cloudflare_backend } from '@f0rbit/corpus/cloudflare'
 ```
-</TabPanel>
-<TabPanel value="node" client:load>
+</TabItem>
+<TabItem label="Node.js / Bun">
 ```typescript
 // Full package with all backends
 import { create_cloudflare_backend } from '@f0rbit/corpus'
 ```
-</TabPanel>
+</TabItem>
 </Tabs>
 
 ## Performance Tips
@@ -7252,7 +7242,7 @@ return new Response(JSON.stringify(result.value.data))
 
 import { Aside } from '@astrojs/starlight/components';
 
-A store normally has one "latest" snapshot. A crawl → extract → diff pipeline needs more: one store per *source type* (say `pages`), holding the history of many entities (one per URL, company, repository…). Setting an `entity_key` on each snapshot makes "latest", `if_changed`, observation queries and `is_stale` all work **per entity**, without a store id per entity.
+A store normally has one "latest" snapshot. A pipeline that crawls, extracts and then diffs needs more: one store per *source type* (say `pages`), holding the history of many entities (one per URL, company, repository…). Setting an `entity_key` on each snapshot makes "latest", `if_changed`, observation queries and `is_stale` all work **per entity**, without a store id per entity.
 
 ## The pattern
 
@@ -7383,7 +7373,6 @@ corpus versions pages --json | jq '.versions[0].entity_key'
 > Wire event handlers into backends to observe storage operations for debugging, metrics, and auditing.
 
 import { Aside } from '@astrojs/starlight/components';
-import { Tabs, TabList, Tab, TabPanel } from '@f0rbit/ui';
 
 Corpus backends can emit events as they perform storage operations. This enables real-time observability: metrics, debugging logs, audit trails, and event-driven integrations—without blocking the main control flow.
 
@@ -7496,9 +7485,9 @@ const corpus = create_corpus()
       if (event.type === 'error') {
         console.error(`[ERROR] ${event.error.kind}`, event.error)
       } else if (event.type === 'snapshot_put') {
-        console.log(`✓ Saved ${event.store_id}@${event.version}`)
+        console.log(`Saved ${event.store_id}@${event.version}`)
       } else if (event.type === 'snapshot_get') {
-        console.log(`${event.found ? '✓' : '✗'} Loaded ${event.store_id}@${event.version}`)
+        console.log(`${event.found ? 'Loaded' : 'Not found:'} ${event.store_id}@${event.version}`)
       }
     }
   }))
@@ -7655,8 +7644,7 @@ Destination listings are handled inside `copy()` itself: when the destination ha
 
 > Extract and query structured facts from your versioned documents with automatic staleness detection.
 
-import { Aside } from '@astrojs/starlight/components';
-import { Tabs, TabList, Tab, TabPanel } from '@f0rbit/ui';
+import { Aside, Tabs, TabItem } from '@astrojs/starlight/components';
 
 Observations let you extract **structured facts** from your versioned documents and query them efficiently, while automatically tracking which document version each fact came from.
 
@@ -7988,7 +7976,7 @@ Alternatively, `exclude_source_version` and `version_filter` narrow a query to s
 To cite where each field of an extracted result came from, use one of two patterns:
 
 - **One observation per field**, each with its own `path` (a JSONPath into the source snapshot), so every field carries its own pointer.
-- **A field→pointer map inside your own content schema**:
+- **A field-to-pointer map inside your own content schema**:
 
 ```typescript
 import { z } from 'zod'
@@ -8175,12 +8163,8 @@ console.log('Pipeline:', provenance.map(p => p.type).join(' → '))
 
 When you need to re-analyze documents (e.g., with an improved model), you have two options:
 
-<Tabs defaultValue="delete" client:load>
-<TabList client:load>
-<Tab value="delete" client:load>Option A: Delete and re-create</Tab>
-<Tab value="stale" client:load>Option B: Keep history</Tab>
-</TabList>
-<TabPanel value="delete" client:load>
+<Tabs>
+<TabItem label="Option A: Delete and re-create">
 ```typescript
 // Delete old observations before re-processing
 await corpus.observations.delete_by_source({
@@ -8201,8 +8185,8 @@ for (const fact of extract_facts(updated_data)) {
   })
 }
 ```
-</TabPanel>
-<TabPanel value="stale" client:load>
+</TabItem>
+<TabItem label="Option B: Keep history">
 ```typescript
 // Just store updated document and create new observations
 const result = await corpus.stores.articles.put(updated_data)
@@ -8219,7 +8203,7 @@ for (const fact of extract_facts(updated_data)) {
 // Old observations remain and are still returned by query().
 // Use is_stale(obs.source) to tell current from historical.
 ```
-</TabPanel>
+</TabItem>
 </Tabs>
 
 **When to use each:**
@@ -9161,6 +9145,10 @@ If the observation write fails, the document write is rolled back. There is no w
 > Immutable, content-addressed manifests tying together every artifact in a deployable release — worker bundle, D1 plan, assets, env, infra — with tag-only promotion to environments.
 
 import { Aside } from '@astrojs/starlight/components';
+import SnapshotExplorer from '../../../components/SnapshotExplorer';
+import { build_promotion } from '../../../demos/promotion';
+
+export const promotion = await build_promotion().then((r) => (r.ok ? r.value : Promise.reject(new Error(`build_promotion failed: ${r.error.kind}`))));
 
 A **version set** is an immutable manifest that ties together every artifact making up a deployable version of a package: the worker bundle, optional static assets, a D1 migration plan, Durable Object migrations, an environment manifest, an infra plan, and an optional grants reference.
 
@@ -9256,6 +9244,10 @@ if (promoted.ok) {
 
 The package tag (`pkg:<name>`) is preserved automatically — you only pass the new environment / shape tags.
 
+Compare a promotion with a change to the worker bundle:
+
+<SnapshotExplorer client:load snapshots={promotion.snapshots} lineage={promotion.lineage} />
+
 ## Walking lineage
 
 `lineage(version)` walks the `parents` chain (self-store only — cross-store parents are ignored) and returns a list of `VersionSetRef`s starting at `version` and ending at the originating put.
@@ -9304,38 +9296,140 @@ If you need lower-level access, `version_sets.store` is the underlying `Store<Ve
 
 ---
 
-### @f0rbit/corpus (index.mdx)
+### Corpus | Versioned Data Store for TypeScript (index.mdx)
 
 > A functional snapshotting library for TypeScript with versioned data storage, lineage tracking, and multiple backend support.
 
-import Hero from '../../components/landing/Hero.astro';
-import FeatureGrid from '../../components/landing/FeatureGrid.astro';
-import QuickStart from '../../components/landing/QuickStart.astro';
-import WhyCorpus from '../../components/landing/WhyCorpus.astro';
-import BackendComparison from '../../components/landing/BackendComparison.astro';
-import NextSteps from '../../components/landing/NextSteps.astro';
-import ScrollProgress from '../../components/landing/ScrollProgress.astro';
+import Mark from '@f0rbit/ui/starlight/Mark.astro';
+import Fact from '@f0rbit/ui/landing/Fact.astro';
+import FactList from '@f0rbit/ui/landing/FactList.astro';
+import Hero from '@f0rbit/ui/landing/Hero.astro';
+import Landing from '@f0rbit/ui/landing/Landing.astro';
+import LinkRows from '@f0rbit/ui/landing/LinkRows.astro';
+import Section from '@f0rbit/ui/landing/Section.astro';
+import Step from '@f0rbit/ui/landing/Step.astro';
+import Walkthrough from '@f0rbit/ui/landing/Walkthrough.astro';
+import SnapshotExplorer from '../../components/SnapshotExplorer';
+import { build_promotion } from '../../demos/promotion';
 
-<ScrollProgress />
-<div class="landing-page">
-  <Hero />
-  <FeatureGrid />
-  <QuickStart />
-  <WhyCorpus />
-  <BackendComparison />
-  <NextSteps />
-</div>
+export const promotion = await build_promotion().then((r) => (r.ok ? r.value : Promise.reject(new Error(`build_promotion failed: ${r.error.kind}`))));
 
-<style>{`
-  .landing-page {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    width: 100%;
-    max-width: 1000px;
-    margin: 0 auto;
-  }
-`}</style>
+<Landing>
+	<Hero
+		slot="hero"
+		title="corpus"
+		summary="The versioned data store for TypeScript. Track lineage, deduplicate content, extract structured observations."
+		start="#first-run"
+		links={[
+			{ label: "Documentation", href: "getting-started/" },
+			{ label: "Core features", href: "#features" },
+			{ label: "Backend comparison", href: "#subject" },
+		]}
+		example={{ title: promotion.snapshots[0].manifest.package, note: "Snapshot lineage", guide: { label: "Version sets", href: "guides/version-sets/" } }}
+	>
+		<Mark slot="mark" />
+		<div slot="demo">
+			<SnapshotExplorer client:visible variant="hero" snapshots={promotion.snapshots} lineage={promotion.lineage} />
+		</div>
+	</Hero>
+
+	<Section slot="first-run" id="first-run" title="First run">
+		<Walkthrough guide={{ label: "Read the full walkthrough", href: "getting-started/" }}>
+			<Step title="Install corpus and Zod">
+
+Start with the in-memory backend. It needs no credentials.
+
+```sh
+bun add @f0rbit/corpus zod@^4
+```
+
+			</Step>
+			<Step title="Define the post schema">
+
+Save the following examples together in `posts.ts`.
+
+```ts
+import { z } from "zod"
+
+const PostSchema = z.object({
+  title: z.string(), body: z.string(), published: z.boolean(),
+  tags: z.array(z.string()).optional()
+})
+```
+
+			</Step>
+			<Step title="Register the posts store">
+
+The JSON codec checks the schema when it decodes a post.
+
+```ts
+import { create_corpus, create_memory_backend, define_store, json_codec } from "@f0rbit/corpus"
+
+const corpus = create_corpus()
+  .with_backend(create_memory_backend())
+  .with_store(define_store("posts", json_codec(PostSchema)))
+  .build()
+```
+
+			</Step>
+			<Step title="Save a snapshot">
+
+Run `bun posts.ts` to print the new version and content hash.
+
+```ts
+const result = await corpus.stores.posts.put({
+  title: "Hello World", body: "My first post using Corpus.",
+  published: true, tags: ["intro", "getting-started"]
+})
+if (result.ok) console.log(result.value.version, result.value.content_hash)
+```
+
+			</Step>
+		</Walkthrough>
+	</Section>
+
+	<Section slot="features" id="features" title="Core features">
+		<FactList>
+			<Fact term="Type-safe stores">Define stores with Zod schemas. TypeScript infers the write type, and the JSON codec validates data on decode.</Fact>
+			<Fact term="Content deduplication">Automatic SHA-256 hashing. Store the same data twice and keep one copy of the bytes.</Fact>
+			<Fact term="Lineage tracking">Link snapshots with parent references. Build complete data provenance graphs.</Fact>
+			<Fact term="Observations">Extract structured facts from documents. Track their sources and check for stale observations with <code>is_stale</code>.</Fact>
+		</FactList>
+	</Section>
+
+	<Section slot="why" id="why" title="Why Corpus?">
+		<FactList>
+			<Fact term="Errors as values">Store reads and writes return <code>Result&lt;T, CorpusError&gt;</code>. Match on the error instead of catching exceptions.</Fact>
+			<Fact term="Functional composition">Use an immutable builder for setup and pure functions for operations. Compose backends, stores and observations without shared builder state.</Fact>
+			<Fact term="Local-first storage">Start in memory, persist to disk, then move to Cloudflare. The store API stays the same.</Fact>
+			<Fact term="Pluggable backends">Combine storage layers for caching and replication. See the four backend choices below.</Fact>
+		</FactList>
+	</Section>
+
+	<Section slot="reference" id="subject" title="Backend comparison">
+		<table>
+			<thead><tr><th scope="col">Backend</th><th scope="col">Storage</th><th scope="col">Best for</th></tr></thead>
+			<tbody>
+				<tr><th scope="row">Memory</th><td>In-memory</td><td>Testing, prototyping</td></tr>
+				<tr><th scope="row">File</th><td>Local disk</td><td>Development, desktop apps</td></tr>
+				<tr><th scope="row">Cloudflare</th><td>D1 + R2</td><td>Production, global distribution</td></tr>
+				<tr><th scope="row">Layered</th><td>Composite</td><td>Caching, replication, migration</td></tr>
+			</tbody>
+		</table>
+		<p>Access Cloudflare from Bun with the remote D1 and R2 adapter. <a href="/corpus/cli/configuration/">CLI configuration</a></p>
+	</Section>
+
+	<Section slot="next" id="next" title="Next steps">
+		<LinkRows
+			rows={[
+				{ title: "Getting started", href: "getting-started/", detail: "Set up your first Corpus project." },
+				{ title: "Storage backends", href: "guides/backends/", detail: "Choose the right backend for your use case." },
+				{ title: "Observations guide", href: "guides/observations/", detail: "Extract structured facts from your data." },
+				{ title: "API reference", href: "api/core/create-corpus/", detail: "Full API documentation." },
+			]}
+		/>
+	</Section>
+</Landing>
 
 ---
 
@@ -9551,7 +9645,7 @@ const gen = testing.arb(EffectsSchema);
 
 ## Registrar Modules
 
-For sharing arbitraries across packages, see [Vending](./vending.mdx). The core idea: each package declares a `register.js` file in `package.json` that calls `testing.arbitrary()` and `testing.failure()`, and the registry auto-loads them.
+For sharing arbitraries across packages, see [Vending](/corpus/testing/vending/). The core idea: each package declares a `register.js` file in `package.json` that calls `testing.arbitrary()` and `testing.failure()`, and the registry auto-loads them.
 
 ---
 
@@ -10025,9 +10119,9 @@ The second path (`import { testing }`) is the main barrel and pulls in the full 
 
 ## Next Steps
 
-- **[Arbitraries](./arbitraries.mdx)** — How to generate test data from schemas and register canonicals.
-- **[Laws](./laws.mdx)** — Five pre-built property checkers with examples.
-- **[Vending](./vending.mdx)** — How to share arbitraries across packages via the registry.
+- **[Arbitraries](/corpus/testing/arbitraries/)** — How to generate test data from schemas and register canonicals.
+- **[Laws](/corpus/testing/laws/)** — Five pre-built property checkers with examples.
+- **[Vending](/corpus/testing/vending/)** — How to share arbitraries across packages via the registry.
 
 ---
 
@@ -10203,7 +10297,7 @@ beforeEach(async () => {
 
 The walker loads exactly the path the `"corpus": { "testing": ... }` key declares — there's no automatic `src/` vs `dist/` switching. Two deliberate carve-outs keep dev checkouts sane:
 
-1. **Missing self-registrar file → silently skipped.** Manifests usually point at build output (`./dist/...`). In a dev checkout of your own package that hasn't been built, the declared file doesn't exist — the walker skips it rather than warning on every test run. Register from source explicitly in your own suite (import your `register.ts` directly, or use `testing.load_from`). A *dependency* with a missing registrar file is NOT skipped — that's a packaging bug, and it surfaces as a load failure.
+1. **A missing self-registrar file is silently skipped.** Manifests usually point at build output (`./dist/...`). In a dev checkout of your own package that hasn't been built, the declared file doesn't exist — the walker skips it rather than warning on every test run. Register from source explicitly in your own suite (import your `register.ts` directly, or use `testing.load_from`). A *dependency* with a missing registrar file is NOT skipped — that's a packaging bug, and it surfaces as a load failure.
 
 2. **The corpus checkout itself is always skipped.** When the cwd package IS `@f0rbit/corpus`, loading `./dist/testing/register.js` would double-register through a parallel module graph (dist has its own registry instance). Corpus's own suite imports `testing/register.ts` from source instead.
 

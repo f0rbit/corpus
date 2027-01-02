@@ -515,7 +515,7 @@ const main = async (): Promise<number> => {
 			}
 			const snippet = by_file.get(base);
 			if (snippet === undefined) continue;
-			out(`docs/src/content/docs/${snippet.page}:${String(snippet.line + d.line - 1)}: ${d.message}`);
+			out(`docs/src/content/docs/${snippet.page}:${String(snippet.line + d.line)}: ${d.message}`);
 		}
 		for (const stray of result.value.filter((d) => !is_snippet(d.file))) {
 			out(`UNEXPECTED ${stray.file}:${String(stray.line)}: ${stray.message}`);

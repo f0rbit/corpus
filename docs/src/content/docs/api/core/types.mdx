@@ -218,7 +218,7 @@ type PutResult = SnapshotMeta & { deduplicated: boolean; unchanged: boolean }
 - `deduplicated` — the data blob already existed (any version), so no data was written.
 - `unchanged` — `if_changed` was set and the content matched the store's **latest** snapshot. Nothing was written (no data or metadata put, no `data_put`/`snapshot_put` events) and the meta returned is that of the existing latest version.
 
-`if_changed` compares only against the latest version, so reverting B → A still writes a new version. Inside `corpus.transaction`, the comparison uses the transaction-visible latest (in-tx puts and deletes included).
+`if_changed` compares only against the latest version, so reverting B to A still writes a new version. Inside `corpus.transaction`, the comparison uses the transaction-visible latest (in-tx puts and deletes included).
 
 ```ts
 const result = await store.put(config, { if_changed: true })

@@ -78,7 +78,7 @@ Read and parse `manifest.json` at `root`. Errors: `manifest_missing` (no file), 
 open_bundle<M>(root: string, opts: OpenBundleOpts<M>): Promise<Result<VerifiedBundle<M>, CorpusError>>
 ```
 
-Full verification of an on-disk bundle. Read-only; the first failing check rejects the bundle with `bundle_rejected` (reason from the [rejection table](#bundle-reject-reasons)). Steps in order: manifest parse → `meta` validation → signature (when a `verifier` is set, before any data read) → store sets → per-store count/digest + snapshot invariants → every blob re-hashed (and content-type/decode-checked when a spec exists) → observations (ids, source stores, optional type allowlist, count/digest).
+Full verification of an on-disk bundle. Read-only; the first failing check rejects the bundle with `bundle_rejected` (reason from the [rejection table](#bundle-reject-reasons)). Steps in order: manifest parse, `meta` validation, signature (when a `verifier` is set, before any data read), store sets, per-store count/digest + snapshot invariants, every blob re-hashed (and content-type/decode-checked when a spec exists), then observations (ids, source stores, optional type allowlist, count/digest).
 
 `OpenBundleOpts<M>`:
 
@@ -202,7 +202,7 @@ Zod schema of the `.ack.json` record: `{ outcome, acked_at }`.
 drain<M, E = never>(transport: BundleTransport, dest: Backend, opts: DrainOpts<M, E>): Promise<Result<DrainSummary, CorpusError | E>>
 ```
 
-The importer loop. For each pending ref in `list_pending` order: `locate` → `open_bundle` → `apply_bundle` → `on_applied` → `ack(done)`. A `bundle_rejected` verification error acks `rejected` (reason + message) and the loop continues; **any other error kind stops the drain with no ack** — the bundle stays pending and is retried, so `on_applied` must be idempotent. `limit` (integer ≥ 1) bounds the number of bundles processed; an invalid `limit` is `invalid_config` before the transport is touched.
+The importer loop. For each pending ref in `list_pending` order: `locate`, `open_bundle`, `apply_bundle`, `on_applied`, then `ack(done)`. A `bundle_rejected` verification error acks `rejected` (reason + message) and the loop continues; **any other error kind stops the drain with no ack** — the bundle stays pending and is retried, so `on_applied` must be idempotent. `limit` (integer ≥ 1) bounds the number of bundles processed; an invalid `limit` is `invalid_config` before the transport is touched.
 
 `DrainOpts<M, E>`: `open` (forwarded to every `open_bundle`), `apply?` (`ApplyBundleOpts` without `stores` — a drain applies whole bundles; its `filter` forwards to `copy()` inside `apply_bundle`), `on_applied?` (`(bundle: VerifiedBundle<M>, summary: ApplySummary) => Promise<Result<void, E>>`), `limit?`. A filter throw/rejection surfaces as `copy()`'s `storage_error` (`operation: "copy.filter"`) — **not** a `bundle_rejected`, so the drain stops with no ack and the bundle stays pending for a later retry.
 

@@ -3,6 +3,8 @@ title: Layered
 description: Combine multiple backends for caching, replication, and migration
 ---
 
+import Icon from "@f0rbit/ui/landing/Icon.astro";
+
 ```ts nocheck
 function create_layered_backend(options: LayeredBackendOptions): Backend
 ```
@@ -241,11 +243,11 @@ For high-throughput scenarios:
 
 | Scenario | Recommended |
 |----------|-------------|
-| Add caching to slow backend | ✅ Yes |
-| Replicate for redundancy | ✅ Yes |
-| Migrate between backends | ✅ Yes |
-| Development + persistence | ✅ Yes |
-| Simple single-backend needs | ❌ Overkill |
+| Add caching to slow backend | <Icon name="check" /> Yes |
+| Replicate for redundancy | <Icon name="check" /> Yes |
+| Migrate between backends | <Icon name="check" /> Yes |
+| Development + persistence | <Icon name="check" /> Yes |
+| Simple single-backend needs | <Icon name="x" /> Overkill |
 
 ## See Also
 

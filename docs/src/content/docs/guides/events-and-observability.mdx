@@ -4,7 +4,6 @@ description: Wire event handlers into backends to observe storage operations for
 ---
 
 import { Aside } from '@astrojs/starlight/components';
-import { Tabs, TabList, Tab, TabPanel } from '@f0rbit/ui';
 
 Corpus backends can emit events as they perform storage operations. This enables real-time observability: metrics, debugging logs, audit trails, and event-driven integrations—without blocking the main control flow.
 
@@ -117,9 +116,9 @@ const corpus = create_corpus()
       if (event.type === 'error') {
         console.error(`[ERROR] ${event.error.kind}`, event.error)
       } else if (event.type === 'snapshot_put') {
-        console.log(`✓ Saved ${event.store_id}@${event.version}`)
+        console.log(`Saved ${event.store_id}@${event.version}`)
       } else if (event.type === 'snapshot_get') {
-        console.log(`${event.found ? '✓' : '✗'} Loaded ${event.store_id}@${event.version}`)
+        console.log(`${event.found ? 'Loaded' : 'Not found:'} ${event.store_id}@${event.version}`)
       }
     }
   }))
