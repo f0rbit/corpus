@@ -2,7 +2,13 @@
 
 Releases before 0.12.0 are documented in [GitHub releases](https://github.com/f0rbit/corpus/releases).
 
-## Unreleased
+## 0.12.3
+
+### Before upgrading
+
+- One `gc({ observations: "cascade" })` run now deletes what used to take several. Run it with `dry_run: true` first to see what it will delete.
+- Pause writers that add observations citing versions in the selected stores while gc runs. An observation written during a run is not re-checked, and there is no longer a later run that might see it before the versions it names are deleted.
+- A run that fails part-way can remove a cascaded observation before its `source` version. Run gc again to finish.
 
 ### Fixed
 
