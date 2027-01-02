@@ -37,7 +37,7 @@ Getting deletion wrong is the only way corpus can lose data, so gc is built arou
 
 1. **A required `tracker`.** Listing surfaces end *silently* on failure (the signature has no error channel), and a truncated scan under-counts references — under-counting means deleting live blobs. Every listing gc performs goes through `collect_listing(opts.tracker, …)`, and any tracked error **aborts the run before the next destructive step**. The `tracker` must be the one from `with_error_tracking()` wired into the backend's `on_event` — that pairing cannot be verified at runtime, so it is typed as required and documented loudly here. Without store enumeration (`metadata.list_stores`), the global reference scan is impossible and gc returns `invalid_config`.
 2. **Explicit, non-empty `stores`.** There is no implicit all-store gc: retention only ever selects stores you named (so `version-set` and `pipeline-template` stores are protected by omission), while the reference scan still spans **every** store on the backend.
-3. **Metadata before blobs.** Version metadata — plus, under `observations: "cascade"`, each deleted version's observation rows, committed in the **same** `apply_batch` chunk as their version's `meta_delete` (on the sequential path the observation is deleted *before* its version's metadata) — is committed first. A crash therefore leaks unreferenced blobs, never dangles metadata. Recovering leaked blobs is the deferred orphan sweep.
+3. **Metadata before blobs.** Version metadata — plus, under `observations: "cascade"`, each deleted version's observation rows — is committed first. Each observation goes with the first removed version it names through `source` or `derived_from` (the same `apply_batch` chunk, or just before it on the sequential path). A crash therefore leaks unreferenced blobs, never dangles metadata or observations; it can remove a cascaded observation before its `source` version, and re-running finishes the job. Recovering leaked blobs is the deferred orphan sweep.
 4. **Rescan before blob delete.** After the metadata commits, **all** stores are re-listed (through the same tracker) and only blob keys the rescan proves unreferenced are deleted. This closes the "reference added during gc" window for every writer whose metadata landed before the rescan. A `not_found` during blob delete is an already-deleted blob (built-in data deletes are idempotent); any other failure is returned — after the metadata is already gone, i.e. a leak, not a dangle.
 
 ### The residual race, and the self-heal
@@ -48,6 +48,10 @@ Two mitigations ship together:
 
 - **Pause writers to the selected stores** for the duration of the run, or accept the window.
 - `corpus.put`'s **dedup self-heal** repairs it on the next put of the same content: a dedup hit probes `data.exists` on the shared key and re-uploads the bytes when they are missing. The raced version stays broken until then, but the same content written again heals itself.
+
+### Observations written during a run
+
+gc reads observations once, before deleting anything, and does not check them again. An observation written while a run is in progress protects nothing in that run, and can be left pointing at a version the run removes. This matters most under `cascade`, where one run removes a whole `derived_from` chain. **Pause observation writers** that cite versions in the selected stores for the duration of the run.
 
 ## Retention and protection
 
@@ -68,7 +72,7 @@ Blob candidates are the `data_key`s of deleted versions, attributed (for per-sto
 `observations` selects how observation rows interact with deletion:
 
 - **`"protect"` (default)** — any version an observation's `source` **or** `derived_from` points at survives. Provenance is never silently cut.
-- **`"cascade"`** — additionally deletes the observation rows whose `source` is a deleted version. Their `derived_from` pointers **still protect** the named versions, and the summary gains `observations_deleted`.
+- **`"cascade"`** — additionally deletes the observation rows whose `source` is a deleted version. The `derived_from` pointers of **surviving** observations still protect the named versions; those of deleted observations do not, and one run follows that chain to the end (observations that name each other in a cycle are kept). The summary gains `observations_deleted`.
 
 ### The protect hook
 
@@ -119,7 +123,7 @@ type GcSummary = {
 
 ## Batching
 
-`batch` defaults to `true` when the backend has `apply_batch`; metadata deletes commit in `batch_size` chunks per store, each chunk carrying a version's `meta_delete` **and** its cascaded `observation_delete` ops together so the pair is atomic. On the sequential path (no `apply_batch` — the remote backend) the observation is deleted before its version's metadata, and the run is re-runnable.
+`batch` defaults to `true` when the backend has `apply_batch`; metadata deletes commit in `batch_size` chunks per store, each chunk carrying a version's `meta_delete` **and** the cascaded `observation_delete` ops that must not outlive it. On the sequential path (no `apply_batch` — the remote backend) those observations are deleted before the version's metadata, and the run is re-runnable.
 
 - **Layered backends:** batched deletes reach only the bottom write layer (cache layers are never updated by any delete path). Pass `batch: false` to fan `metadata.delete` out per version.
 - A failed metadata commit stops the run **before** the rescan — blobs are never touched after a failed metadata commit.

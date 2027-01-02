@@ -14,6 +14,7 @@
  */
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
+import { chmod } from "node:fs/promises";
 import { z } from "zod";
 import { gc } from "../../gc.js";
 import { with_error_tracking, type ErrorTracker } from "../../listing.js";
@@ -28,7 +29,14 @@ import { create_fake_d1_http, type FakeD1HttpServer } from "../fakes/d1-http.js"
 import { create_fake_s3, type FakeS3Server } from "../fakes/s3.js";
 import { create_store, define_store, json_codec, version_set_store } from "../../index.js";
 import { define_observation_type } from "../../observations/index.js";
-import { err, type Backend, type SnapshotMeta, type VersionSetManifest } from "../../types.js";
+import {
+	err,
+	type Backend,
+	type CorpusError,
+	type Result,
+	type SnapshotMeta,
+	type VersionSetManifest,
+} from "../../types.js";
 import { make_tmp_dir, remove_tmp_dir } from "../support/tmp.js";
 
 const at = (hour: number): Date => new Date(Date.UTC(2024, 0, 1, hour));
@@ -535,6 +543,248 @@ const case_observations_cascade = async ({ backend, tracker }: GcCtx): Promise<v
 	expect(await observation_ids(backend)).toEqual(["obs_g1"]);
 };
 
+type Ref = { store_id: string; version: string };
+
+const ref = (version: string, store_id = "s"): Ref => ({ store_id, version });
+
+/** Old versions oldest-first, then one newer `head` per store: `keep_latest: 1` retains only the heads. */
+const seed_versions = async (backend: Backend, refs: Ref[]): Promise<void> => {
+	const stores = [...new Set(refs.map((r) => r.store_id))];
+	const all = [...refs, ...stores.map((store_id) => ref("head", store_id))];
+	for (const [hour, { store_id, version }] of all.entries()) {
+		await seed(backend, make_meta({ store_id, version, data_key: `${store_id}/${version}`, created_at: at(hour) }));
+	}
+};
+
+const cascade = { keep_latest: 1, observations: "cascade" } as const;
+
+/** One run, then a second that must find nothing left. Returns the first run's summary. */
+const run_settled = async ({ backend, tracker }: GcCtx, stores: [string, ...string[]] = ["s"]) => {
+	const first = await gc(backend, { ...cascade, stores, tracker });
+	if (!first.ok) throw new Error(`gc failed (${first.error.kind})`);
+	const second = await gc(backend, { ...cascade, stores, tracker });
+	if (!second.ok) throw new Error(`second gc failed (${second.error.kind})`);
+	expect([second.value.versions_deleted, second.value.observations_deleted]).toEqual([0, 0]);
+	return first.value;
+};
+
+const versions_of = async (backend: Backend, store_id = "s"): Promise<string[]> =>
+	(await list_versions(backend, store_id)).toSorted();
+
+/** `c0 -obs0-> c1 -obs1-> ... -> c<links>`: each observation's source is derived from the next version. */
+const seed_chain = async (backend: Backend, links: number): Promise<void> => {
+	const chain = Array.from({ length: links + 1 }, (_, i) => ref(`c${String(i)}`));
+	await seed_versions(backend, chain);
+	for (const [i, source] of chain.slice(0, links).entries()) {
+		await put_observation(backend, `obs_${String(i)}`, source, [ref(`c${String(i + 1)}`)]);
+	}
+};
+
+const case_chain = async (ctx: GcCtx, links: number): Promise<void> => {
+	await seed_chain(ctx.backend, links);
+	const summary = await run_settled(ctx);
+	expect(summary.versions_deleted).toBe(links + 1);
+	expect(summary.versions_kept).toBe(1);
+	expect(summary.observations_deleted).toBe(links);
+	expect(summary.blobs_deleted).toBe(links + 1);
+	expect(await versions_of(ctx.backend)).toEqual(["head"]);
+	expect(await observation_ids(ctx.backend)).toEqual([]);
+};
+
+const case_cycle = async (ctx: GcCtx): Promise<void> => {
+	await seed_versions(ctx.backend, [ref("a"), ref("b")]);
+	await put_observation(ctx.backend, "obs_a", ref("a"), [ref("b")]);
+	await put_observation(ctx.backend, "obs_b", ref("b"), [ref("a")]);
+	const summary = await run_settled(ctx);
+	expect(summary.versions_deleted).toBe(0);
+	expect(summary.observations_deleted).toBe(0);
+	expect(await versions_of(ctx.backend)).toEqual(["a", "b", "head"]);
+	expect(await observation_ids(ctx.backend)).toEqual(["obs_a", "obs_b"]);
+};
+
+/** `p` and `q` are each other's parent and nothing else holds them, so `obs_p` goes and releases `y`. */
+const case_parent_cycle = async (ctx: GcCtx): Promise<void> => {
+	await seed(
+		ctx.backend,
+		make_meta({ store_id: "s", version: "p", data_key: "s/p", parents: [ref("q")], created_at: at(-2) }),
+	);
+	await seed(
+		ctx.backend,
+		make_meta({ store_id: "s", version: "q", data_key: "s/q", parents: [ref("p")], created_at: at(-1) }),
+	);
+	await seed_versions(ctx.backend, [ref("y")]);
+	await put_observation(ctx.backend, "obs_p", ref("p"), [ref("y")]);
+	const summary = await run_settled(ctx);
+	expect(summary.versions_deleted).toBe(3);
+	expect(summary.observations_deleted).toBe(1);
+	expect(await versions_of(ctx.backend)).toEqual(["head"]);
+};
+
+/** a -> {b, c} -> d. */
+const seed_diamond = async (backend: Backend): Promise<void> => {
+	await seed_versions(backend, [ref("a"), ref("b"), ref("c"), ref("d")]);
+	await put_observation(backend, "obs_a", ref("a"), [ref("b"), ref("c")]);
+	await put_observation(backend, "obs_b", ref("b"), [ref("d")]);
+	await put_observation(backend, "obs_c", ref("c"), [ref("d")]);
+};
+
+const case_diamond = async (ctx: GcCtx): Promise<void> => {
+	await seed_diamond(ctx.backend);
+	const summary = await run_settled(ctx);
+	expect(summary.versions_deleted).toBe(4);
+	expect(summary.observations_deleted).toBe(3);
+	expect(await versions_of(ctx.backend)).toEqual(["head"]);
+};
+
+const case_diamond_survivor = async (ctx: GcCtx): Promise<void> => {
+	await seed_diamond(ctx.backend);
+	await put_observation(ctx.backend, "obs_head", ref("head"), [ref("d")]);
+	const summary = await run_settled(ctx);
+	expect(summary.versions_deleted).toBe(3);
+	expect(summary.observations_deleted).toBe(3);
+	expect(await versions_of(ctx.backend)).toEqual(["d", "head"]);
+	expect(await observation_ids(ctx.backend)).toEqual(["obs_head"]);
+};
+
+const case_non_selected = async (ctx: GcCtx): Promise<void> => {
+	await seed_versions(ctx.backend, [ref("a"), ref("b"), ref("x", "other")]);
+	// other/x is not selected, so its observation survives and keeps protecting s/b.
+	await put_observation(ctx.backend, "obs_x", ref("x", "other"), [ref("b")]);
+	await put_observation(ctx.backend, "obs_a", ref("a"), [ref("x", "other")]);
+	const summary = await run_settled(ctx);
+	expect(summary.versions_deleted).toBe(1);
+	expect(summary.observations_deleted).toBe(1);
+	expect(await versions_of(ctx.backend)).toEqual(["b", "head"]);
+	expect(await versions_of(ctx.backend, "other")).toEqual(["head", "x"]);
+	expect(await observation_ids(ctx.backend)).toEqual(["obs_x"]);
+};
+
+const case_dangling_source = async (ctx: GcCtx): Promise<void> => {
+	await seed_versions(ctx.backend, [ref("a"), ref("b")]);
+	await put_observation(ctx.backend, "obs_ghost", ref("ghost"), [ref("a")]);
+	await put_observation(ctx.backend, "obs_a", ref("a"), [ref("b")]);
+	const summary = await run_settled(ctx);
+	expect(summary.versions_deleted).toBe(0);
+	expect(summary.observations_deleted).toBe(0);
+	expect(await observation_ids(ctx.backend)).toEqual(["obs_a", "obs_ghost"]);
+};
+
+const case_dry_equals_real = async ({ backend, tracker }: GcCtx): Promise<void> => {
+	await seed_chain(backend, 3);
+	const consulted: string[] = [];
+	const protect = (meta: SnapshotMeta): boolean => {
+		consulted.push(meta.version);
+		return false;
+	};
+	const opts = { ...cascade, stores: ["s"], tracker, protect } as const;
+	const dry = await gc(backend, { ...opts, dry_run: true });
+	expect(consulted).toEqual(["c3", "c2", "c1", "c0"]);
+	const real = await gc(backend, opts);
+	expect(consulted).toEqual(["c3", "c2", "c1", "c0", "c3", "c2", "c1", "c0"]);
+	if (!dry.ok || !real.ok) throw new Error("gc failed");
+	expect({ ...dry.value, dry_run: false }).toEqual(real.value);
+	expect(real.value.versions_deleted).toBe(4);
+};
+
+/** Lets `budget` destructive metadata/observation calls through, then fails every later one. */
+const crashing = (backend: Backend, budget: number): Backend => {
+	let left = budget;
+	const guard = async (run: () => Promise<Result<void, CorpusError>>): Promise<Result<void, CorpusError>> =>
+		left-- > 0 ? run() : err({ kind: "storage_error", cause: new Error("crash"), operation: "test" });
+	const { observations, apply_batch } = backend;
+	return {
+		...backend,
+		metadata: {
+			...backend.metadata,
+			delete: (store_id, version) => guard(() => backend.metadata.delete(store_id, version)),
+		},
+		...(observations !== undefined && {
+			observations: { ...observations, delete: (id) => guard(() => observations.delete(id)) },
+		}),
+		...(apply_batch !== undefined && { apply_batch: (ops) => guard(() => apply_batch(ops)) }),
+	};
+};
+
+const dangling_pointers = async (backend: Backend): Promise<string[]> => {
+	if (!backend.observations) throw new Error("expected an observations client");
+	const live = new Set<string>();
+	for (const store_id of ["a", "b"]) {
+		for (const version of await list_versions(backend, store_id)) live.add(`${store_id}/${version}`);
+	}
+	const dangling: string[] = [];
+	for await (const obs of backend.observations.query()) {
+		for (const p of [obs.source, ...(obs.derived_from ?? [])]) {
+			if (!live.has(`${p.store_id}/${p.version}`)) dangling.push(`${obs.id} -> ${p.store_id}/${p.version}`);
+		}
+	}
+	return dangling;
+};
+
+/** Every observation points "backwards" at a version in a store that commits before its source's. */
+const case_crash_ordering = async (spec: BackendSpec, batch: boolean): Promise<void> => {
+	// 3 observation deletes + 6 metadata deletes bounds the destructive calls on any path.
+	for (let budget = 0; budget < 9; budget++) {
+		// The remote fakes are shared per test, not per `make()`.
+		d1.reset();
+		s3.reset();
+		const { backend, tracker } = await spec.make();
+		await seed_versions(backend, [ref("a1", "a"), ref("a2", "a"), ref("b1", "b")]);
+		await put_observation(backend, "obs_b1", ref("b1", "b"), [ref("a1", "a")]);
+		await put_observation(backend, "obs_a1", ref("a1", "a"), [ref("a2", "a")]);
+		await put_observation(backend, "obs_head", ref("head", "b"), [ref("head", "a")]);
+		const opts = { ...cascade, stores: ["a", "b"], tracker, batch, batch_size: 1 } as const;
+
+		await gc(crashing(backend, budget), opts);
+		expect(await dangling_pointers(backend)).toEqual([]);
+
+		const rerun = await gc(backend, opts);
+		expect(rerun.ok).toBe(true);
+		expect(await versions_of(backend, "a")).toEqual(["head"]);
+		expect(await versions_of(backend, "b")).toEqual(["head"]);
+		expect(await observation_ids(backend)).toEqual(["obs_head"]);
+	}
+};
+
+/** A read-only store directory makes the metadata rename fail part-way through the batch commit. */
+const case_file_partial_commit = async (): Promise<void> => {
+	const { on_event, tracker } = with_error_tracking();
+	const dir = await make_tmp_dir("gc-partial");
+	tmp_dirs.push(dir);
+	const backend = create_file_backend({ base_path: dir, on_event });
+	await seed_versions(backend, [ref("a"), ref("b")]);
+	await put_observation(backend, "obs_a", ref("a"), [ref("b")]);
+
+	await chmod(`${dir}/s`, 0o555);
+	const result = await gc(backend, { ...cascade, stores: ["s"], tracker });
+	await chmod(`${dir}/s`, 0o755);
+
+	expect(result.ok).toBe(false);
+	if (!result.ok) expect(result.error.kind).toBe("partial_commit");
+	expect(await versions_of(backend)).toEqual(["a", "b", "head"]);
+	expect(await observation_ids(backend)).toEqual([]);
+};
+
+/** The delete-only reorder must not apply to a batch that also puts: its observations still commit last. */
+const case_file_mixed_batch_order = async (): Promise<void> => {
+	const { on_event } = with_error_tracking();
+	const dir = await make_tmp_dir("gc-mixed");
+	tmp_dirs.push(dir);
+	const backend = create_file_backend({ base_path: dir, on_event });
+	await seed_versions(backend, [ref("a"), ref("b")]);
+	await put_observation(backend, "obs_a", ref("a"), [ref("b")]);
+	if (!backend.apply_batch) throw new Error("expected apply_batch");
+
+	await chmod(`${dir}/s`, 0o555);
+	const result = await backend.apply_batch([
+		{ type: "meta_put", meta: make_meta({ store_id: "s", version: "c", data_key: "s/c" }) },
+		{ type: "observation_delete", id: "obs_a" },
+	]);
+	await chmod(`${dir}/s`, 0o755);
+
+	expect(result.ok).toBe(false);
+	expect(await observation_ids(backend)).toEqual(["obs_a"]);
+};
+
 const expect_invalid = (result: Awaited<ReturnType<typeof gc>>): void => {
 	expect(result.ok).toBe(false);
 	if (!result.ok) expect(result.error.kind).toBe("invalid_config");
@@ -671,6 +921,23 @@ describe("gc() — integration", () => {
 		case_invalid_config,
 	);
 	for_each_backend("a second run deletes nothing", case_idempotent);
+	for_each_backend("cascade follows a two-link chain in one run", (ctx) => case_chain(ctx, 2));
+	for_each_backend("cascade follows a three-link chain in one run", (ctx) => case_chain(ctx, 3));
+	for_each_backend("cascade keeps a derived_from cycle", case_cycle);
+	for_each_backend("cascade follows observations behind a parents cycle in one run", case_parent_cycle);
+	for_each_backend("cascade follows a diamond in one run", case_diamond);
+	for_each_backend("a surviving observation keeps the foot of a diamond", case_diamond_survivor);
+	for_each_backend("an observation on a non-selected store keeps protecting", case_non_selected);
+	for_each_backend("an observation with an unscanned source keeps protecting", case_dangling_source);
+	for_each_backend("dry_run of a cascading chain equals the real run", case_dry_equals_real);
+	for (const spec of all_specs) {
+		for (const batch of [true, false]) {
+			it(`a crash never leaves an observation pointing at a removed version (${spec.name}, batch: ${String(batch)})`, () =>
+				case_crash_ordering(spec, batch));
+		}
+	}
+	it("a file-backend partial commit removes observations before metadata", case_file_partial_commit);
+	it("a file-backend batch that also puts commits observations after metadata", case_file_mixed_batch_order);
 	for_each_backend("an unknown selected store yields zero stats", case_unknown_store);
 
 	it("batched and per-version paths agree (memory)", () => case_path_parity(memory_spec));

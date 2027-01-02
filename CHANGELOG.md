@@ -2,6 +2,13 @@
 
 Releases before 0.12.0 are documented in [GitHub releases](https://github.com/f0rbit/corpus/releases).
 
+## Unreleased
+
+### Fixed
+
+- `gc({ observations: "cascade" })` now reaches its end state in one run. The `derived_from` pointers of observations the run deletes no longer protect versions, so a run can delete more versions, observations and blobs than before: exactly what repeated runs would have deleted. Preview with `dry_run: true`.
+- `gc` removes each cascaded observation no later than the first version it names through `source` or `derived_from`, and the file backend's `apply_batch` commits delete-only observation changes before metadata, so a crash or partial commit never leaves an observation pointing at removed data.
+
 ## 0.12.2
 
 ### Fixed

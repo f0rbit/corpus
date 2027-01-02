@@ -25,11 +25,12 @@
  *    `pipeline-template` stores are protected by omission), while the
  *    reference scan still spans EVERY store.
  * 3. **Metadata before blobs.** Version metadata (plus cascaded observation
- *    deletes, in the SAME `apply_batch` chunk as their version's
- *    `meta_delete`; on the sequential path the observation is deleted
- *    BEFORE its version's metadata) is committed first. A crash therefore
- *    leaks unreferenced blobs — never dangling metadata, which is the safe
- *    direction. Recovering leaked blobs is the deferred orphan sweep.
+ *    deletes) is committed first. Each observation goes with the FIRST
+ *    version removed that it names through `source` or `derived_from`: in the
+ *    SAME `apply_batch` chunk as that version's `meta_delete`, or BEFORE it on
+ *    the sequential path. A crash therefore leaks unreferenced blobs — never
+ *    dangling metadata or an observation pointing at removed data, which is
+ *    the safe direction. Recovering leaked blobs is the deferred orphan sweep.
  * 4. **Rescan before blob delete.** After the metadata commits, ALL stores
  *    are re-listed (through the same tracker) and only blob keys the rescan
  *    proves unreferenced are deleted under `concurrency` via
@@ -57,6 +58,11 @@
  * aborts with `storage_error`, `operation: "gc.protect"`, nothing deleted);
  * or it is named in `parents` of ANY surviving version on the backend,
  * transitively to a fixpoint.
+ *
+ * Under `cascade`, deleting an observation releases its `derived_from`
+ * protection, so the plan repeats until nothing more is released: one run
+ * reaches the state repeated runs would. Observations that name each other in
+ * a cycle are kept, as are observations whose `source` was not scanned.
  *
  * Batching: `batch` defaults to `true` when the backend has `apply_batch`;
  * metadata deletes then commit in chunks of `batch_size` (default 1000 —
@@ -114,9 +120,10 @@ import type { Observation } from "./observations/types.js";
 /**
  * Observation handling for gc. `"protect"` (default) keeps any version an
  * observation's `source` OR `derived_from` points at. `"cascade"` also
- * deletes observation rows whose `source` is a deleted version (their
- * `derived_from` pointers still protect the named versions — provenance is
- * never silently cut), and adds `observations_deleted` to the summary.
+ * deletes observation rows whose `source` is a deleted version and adds
+ * `observations_deleted` to the summary. The `derived_from` pointers of
+ * surviving observations still protect the named versions; those of deleted
+ * observations do not.
  * @category Types
  * @group Gc Types
  */
@@ -333,11 +340,135 @@ async function scan(backend: Backend, tracker: ErrorTracker): Promise<Result<Sca
 	});
 }
 
+const pointer_id = (pointer: { store_id: string; version: string }): VersionKey =>
+	version_id(pointer.store_id, pointer.version);
+
+/** The scanned versions in `roots`, closed transitively over `parents` (a parent named by any survivor survives). */
+function close_over_parents(scan_state: Scan, roots: readonly VersionKey[]): Set<VersionKey> {
+	const survivors = new Set(roots.filter((id) => scan_state.by_id.has(id)));
+	const queue = [...survivors];
+	while (queue.length > 0) {
+		const id = queue.pop();
+		if (id === undefined) break;
+		const meta = scan_state.by_id.get(id);
+		if (meta === undefined) continue;
+		for (const parent of meta.parents) {
+			const pid = version_id(parent.store_id, parent.version);
+			if (scan_state.by_id.has(pid) && !survivors.has(pid)) {
+				survivors.add(pid);
+				queue.push(pid);
+			}
+		}
+	}
+	return survivors;
+}
+
+/**
+ * The observations found deletable by reference counting, in one linear pass:
+ * a version with no root, `parents` or `derived_from` reference is removed,
+ * which releases its parents and the `derived_from` of the observations
+ * sourced from it. Cycles keep their counts. This is a lower bound (an
+ * unrooted `parents` cycle is left to `resolve_survivors`) that stops a long
+ * chain costing one full pass per link.
+ */
+function release_unreferenced(scan_state: Scan, roots: readonly VersionKey[]): Observation[] {
+	const references = new Map<VersionKey, number>();
+	const count = (id: VersionKey): void => {
+		references.set(id, (references.get(id) ?? 0) + 1);
+	};
+	roots.forEach(count);
+	for (const meta of scan_state.by_id.values()) meta.parents.map(pointer_id).forEach(count);
+
+	const by_source = new Map<VersionKey, Observation[]>();
+	for (const obs of scan_state.observations) {
+		(obs.derived_from ?? []).map(pointer_id).forEach(count);
+		const sid = pointer_id(obs.source);
+		const sourced = by_source.get(sid) ?? [];
+		sourced.push(obs);
+		by_source.set(sid, sourced);
+	}
+
+	const released: Observation[] = [];
+	const queue = [...scan_state.by_id.keys()].filter((id) => !references.has(id));
+	// The queue grows while it is iterated.
+	for (const id of queue) {
+		const sourced = by_source.get(id) ?? [];
+		const pointers = [...(scan_state.by_id.get(id)?.parents ?? []), ...sourced.flatMap((o) => o.derived_from ?? [])];
+		for (const obs of sourced) released.push(obs);
+		for (const target of pointers.map(pointer_id)) {
+			const left = (references.get(target) ?? 0) - 1;
+			references.set(target, left);
+			if (left === 0 && scan_state.by_id.has(target)) queue.push(target);
+		}
+	}
+	return released;
+}
+
+/**
+ * Survivors, plus the observations a `"cascade"` run deletes. Deleting an
+ * observation releases its `derived_from` protection, which can doom further
+ * sources, so recompute until no new observation is doomed. This must only
+ * ever remove protection that is proven dead: building survivors up from the
+ * retained versions instead would delete `derived_from` cycles between
+ * observations, which repeated runs keep.
+ */
+function resolve_survivors(
+	scan_state: Scan,
+	selected: ReadonlySet<string>,
+	roots: readonly VersionKey[],
+	policy: GcObservationPolicy,
+): { survivors: Set<VersionKey>; cascaded: Observation[] } {
+	const is_doomed = (survivors: ReadonlySet<VersionKey>, obs: Observation): boolean => {
+		const sid = pointer_id(obs.source);
+		const source = scan_state.by_id.get(sid);
+		return source !== undefined && selected.has(source.store_id) && !survivors.has(sid);
+	};
+
+	let cascaded = policy === "cascade" ? release_unreferenced(scan_state, roots) : [];
+	for (;;) {
+		const dropped = new Set(cascaded);
+		const protecting = scan_state.observations
+			.filter((obs) => !dropped.has(obs))
+			.flatMap((obs) => (policy === "protect" ? [obs.source, ...(obs.derived_from ?? [])] : (obs.derived_from ?? [])));
+		const survivors = close_over_parents(scan_state, [...roots, ...protecting.map(pointer_id)]);
+		const doomed = policy === "cascade" ? scan_state.observations.filter((obs) => is_doomed(survivors, obs)) : [];
+		if (doomed.length === dropped.size) return { survivors, cascaded: doomed };
+		cascaded = doomed;
+	}
+}
+
+/**
+ * Keys each cascaded observation by the FIRST version, in commit order, that
+ * it points at through `source` or `derived_from`, so it is gone before (or
+ * atomically with) anything it names.
+ */
+function group_by_first_removal(
+	cascaded: readonly Observation[],
+	removals: readonly SnapshotMeta[],
+): Map<VersionKey, string[]> {
+	const order = removals.map((meta) => version_id(meta.store_id, meta.version));
+	const position = new Map(order.map((id, index) => [id, index]));
+	const grouped = new Map<VersionKey, string[]>();
+	for (const obs of cascaded) {
+		const first = [obs.source, ...(obs.derived_from ?? [])].reduce(
+			(min, pointer) => Math.min(min, position.get(pointer_id(pointer)) ?? min),
+			order.length,
+		);
+		const key = order[first];
+		if (key === undefined) continue;
+		const ids = grouped.get(key) ?? [];
+		ids.push(obs.id);
+		grouped.set(key, ids);
+	}
+	return grouped;
+}
+
 /**
  * `plan` — pure over the scan (the only async input is the `protect` hook,
  * consulted per deletion candidate). Retention → hook → observation
- * protection → non-selected stores → parents fixpoint; whatever remains in
- * a selected store is deleted, and its `data_key`s become blob candidates.
+ * protection → non-selected stores → parents fixpoint, repeated while
+ * cascading releases more; whatever remains in a selected store is deleted,
+ * and its `data_key`s become blob candidates.
  */
 async function plan_gc(
 	scan_state: Scan,
@@ -381,39 +512,13 @@ async function plan_gc(
 		}
 	}
 
-	// Observation pointers protect the versions they name. "protect" covers
-	// source AND derived_from; "cascade" keeps derived_from only.
-	const obs_protected = new Set<VersionKey>();
-	for (const obs of scan_state.observations) {
-		const pointers =
-			opts.observations === "protect" ? [obs.source, ...(obs.derived_from ?? [])] : (obs.derived_from ?? []);
-		for (const pointer of pointers) {
-			const pid = version_id(pointer.store_id, pointer.version);
-			if (scan_state.by_id.has(pid)) obs_protected.add(pid);
-		}
-	}
-
-	// Survivors: all retention/hook/observation keeps, plus EVERY version of
-	// every non-selected store, closed transitively over `parents` to a
-	// fixpoint (a parent named by any survivor — any store — survives too).
-	const survivors = new Set<VersionKey>([...retention_kept, ...hook_kept, ...obs_protected]);
+	// Roots: retention and hook keeps, plus EVERY version of every non-selected
+	// store. Observation pointers and `parents` extend them.
+	const roots = [...retention_kept, ...hook_kept];
 	for (const [id, meta] of scan_state.by_id) {
-		if (!selected.has(meta.store_id)) survivors.add(id);
+		if (!selected.has(meta.store_id)) roots.push(id);
 	}
-	const queue = [...survivors];
-	while (queue.length > 0) {
-		const id = queue.pop();
-		if (id === undefined) break;
-		const meta = scan_state.by_id.get(id);
-		if (meta === undefined) continue;
-		for (const parent of meta.parents) {
-			const pid = version_id(parent.store_id, parent.version);
-			if (scan_state.by_id.has(pid) && !survivors.has(pid)) {
-				survivors.add(pid);
-				queue.push(pid);
-			}
-		}
-	}
+	const { survivors, cascaded } = resolve_survivors(scan_state, selected, roots, opts.observations);
 
 	const deleted_by_store = new Map<string, SnapshotMeta[]>();
 	const kept_by_store = new Map<string, number>();
@@ -424,23 +529,11 @@ async function plan_gc(
 		kept_by_store.set(store_id, metas.length - deleted.length);
 	}
 
-	// Cascade: observation rows whose SOURCE is a deleted version go away
-	// with it (derived_from-referencing versions are already protected above).
-	const obs_delete_ids: string[] = [];
-	const obs_delete_by_version = new Map<VersionKey, string[]>();
-	if (opts.observations === "cascade") {
-		for (const obs of scan_state.observations) {
-			const sid = version_id(obs.source.store_id, obs.source.version);
-			const source = scan_state.by_id.get(sid);
-			if (source === undefined) continue;
-			if (selected.has(source.store_id) && !survivors.has(sid)) {
-				obs_delete_ids.push(obs.id);
-				const ids = obs_delete_by_version.get(sid) ?? [];
-				ids.push(obs.id);
-				obs_delete_by_version.set(sid, ids);
-			}
-		}
-	}
+	const obs_delete_ids = cascaded.map((obs) => obs.id);
+	const obs_delete_by_version = group_by_first_removal(
+		cascaded,
+		opts.stores.flatMap((store_id) => deleted_by_store.get(store_id) ?? []),
+	);
 
 	// Blob candidates: data keys of deleted versions, attributed to the FIRST
 	// selected store (in opts.stores order) whose deleted version referenced
@@ -459,8 +552,8 @@ async function plan_gc(
 
 /**
  * Deletes one version's metadata, with `observations: "cascade"` semantics:
- * its observation rows go FIRST (a crash between the two then leaves an
- * orphan observation pointing at a still-live version — safe — never the
+ * the observation rows grouped under it go FIRST (a crash between the two then
+ * leaves an observation pointing at a still-live version — safe — never the
  * reverse).
  */
 async function remove_version(
@@ -481,8 +574,8 @@ async function remove_version(
 
 /**
  * The `BatchOp` list for one metadata chunk: each version's `meta_delete`
- * followed by its cascaded `observation_delete` ops, so the pair commits
- * atomically in the same `apply_batch` chunk.
+ * followed by the `observation_delete` ops grouped under it, so they commit
+ * in the same `apply_batch` chunk.
  */
 function chunk_ops(plan: Plan, store_id: string, chunk: readonly SnapshotMeta[]): BatchOp[] {
 	const ops: BatchOp[] = [];
@@ -500,7 +593,8 @@ function chunk_ops(plan: Plan, store_id: string, chunk: readonly SnapshotMeta[])
  * `commit_metadata` — the destructive step for version metadata. Batched
  * (backend has `apply_batch` and `batch` is not false): chunks of
  * `batch_size` per store, each chunk carrying a version's `meta_delete` AND
- * its cascaded `observation_delete` ops together so the pair is atomic.
+ * the `observation_delete` ops grouped under it (atomic where the backend's
+ * `apply_batch` is; the file backend renames observations first).
  * Sequential otherwise, with the observation deleted before its version's
  * metadata. A failure stops BEFORE the rescan — blobs are never touched
  * after a failed metadata commit.
