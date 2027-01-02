@@ -23,8 +23,9 @@
  * 1. idempotent — a second run with the same options deletes nothing;
  * 2. safety — the surviving set equals the independently computed policy
  *    outcome (retention ∪ protect hook ∪ observation protection ∪
- *    non-selected stores, closed over parents to a fixpoint), which in
- *    particular keeps every policy-kept/protected/observation-protected or
+ *    non-selected stores, closed over parents to a fixpoint, repeated until
+ *    a pass deletes nothing — law 6 drives that with chain-dense histories),
+ *    which in particular keeps every policy-kept/protected/observation-protected or
  *    parent-of-survivor version, and every non-empty entity group keeps
  *    ≥ min(keep_latest, group size);
  * 3. no dangling — every surviving meta's data_key exists in data storage;
@@ -206,27 +207,19 @@ type Expected = {
 };
 
 /**
- * The independently computed policy outcome: what gc() SHOULD delete and
- * free. Retention iterates each selected store's newest-first listing
+ * One non-iterating gc pass: which versions survive and which observations
+ * cascade, treating every observation present as protecting. Retention iterates each selected store's newest-first listing
  * (derived from seed order: `created_at` desc, later seed index first on
  * ties — the documented listing contract) keeping the first `keep_latest`
  * per entity group plus everything at/after `keep_newer_than`; then the
  * protect hook (candidates only), observation pointers, all non-selected
  * stores, and the parents fixpoint.
  */
-const expected_outcome = (run: RunSpec): Expected => {
+const single_pass = (run: RunSpec): { survivors: Set<string>; obs_deleted_ids: string[] } => {
 	const { specs, observations, policy } = run;
 	const by_id = new Map(specs.map((spec) => [vkey(spec), spec]));
 	const selected = new Set(policy.selected);
-	const indexed = specs.map((spec, index) => ({ spec, index }));
-	const listing_for = (store_id: string): Spec[] =>
-		indexed
-			.filter((entry) => entry.spec.store_id === store_id)
-			.toSorted((a, b) => {
-				const by_date = b.spec.created_at.getTime() - a.spec.created_at.getTime();
-				return by_date !== 0 ? by_date : b.index - a.index;
-			})
-			.map((entry) => entry.spec);
+	const listing_for = listing_of(specs);
 
 	const survivors = new Set<string>();
 	for (const store_id of policy.selected) {
@@ -276,15 +269,6 @@ const expected_outcome = (run: RunSpec): Expected => {
 		}
 	}
 
-	const deleted_by_store = new Map<string, Spec[]>();
-	const kept_by_store = new Map<string, number>();
-	for (const store_id of policy.selected) {
-		const listed = listing_for(store_id);
-		const deleted = listed.filter((spec) => !survivors.has(vkey(spec)));
-		deleted_by_store.set(store_id, deleted);
-		kept_by_store.set(store_id, listed.length - deleted.length);
-	}
-
 	const obs_deleted_ids =
 		policy.obs_policy === "cascade"
 			? observations
@@ -295,6 +279,46 @@ const expected_outcome = (run: RunSpec): Expected => {
 					})
 					.map((obs) => obs.id)
 			: [];
+	return { survivors, obs_deleted_ids };
+};
+
+/** Newest-first per store: `created_at` desc, later seed index first on ties — the documented listing contract. */
+const listing_of = (specs: Spec[]) => {
+	const indexed = specs.map((spec, index) => ({ spec, index }));
+	return (store_id: string): Spec[] =>
+		indexed
+			.filter((entry) => entry.spec.store_id === store_id)
+			.toSorted((a, b) => {
+				const by_date = b.spec.created_at.getTime() - a.spec.created_at.getTime();
+				return by_date !== 0 ? by_date : b.index - a.index;
+			})
+			.map((entry) => entry.spec);
+};
+
+/** The end state of repeating `single_pass` on what is left until it deletes nothing. */
+const settle = (run: RunSpec): { survivors: Set<string>; obs_deleted_ids: string[] } => {
+	const pass = single_pass(run);
+	const specs = run.specs.filter((spec) => pass.survivors.has(vkey(spec)));
+	const observations = run.observations.filter((obs) => !pass.obs_deleted_ids.includes(obs.id));
+	if (specs.length === run.specs.length && observations.length === run.observations.length) return pass;
+	const rest = settle({ ...run, specs, observations });
+	return { survivors: rest.survivors, obs_deleted_ids: [...pass.obs_deleted_ids, ...rest.obs_deleted_ids] };
+};
+
+/** The independently computed outcome: what ONE gc() run should delete and free. */
+const expected_outcome = (run: RunSpec): Expected => {
+	const { specs, policy } = run;
+	const { survivors, obs_deleted_ids } = settle(run);
+	const listing_for = listing_of(specs);
+
+	const deleted_by_store = new Map<string, Spec[]>();
+	const kept_by_store = new Map<string, number>();
+	for (const store_id of policy.selected) {
+		const listed = listing_for(store_id);
+		const deleted = listed.filter((spec) => !survivors.has(vkey(spec)));
+		deleted_by_store.set(store_id, deleted);
+		kept_by_store.set(store_id, listed.length - deleted.length);
+	}
 
 	const blob_plan = new Map<string, { bytes: number; store: string }>();
 	for (const store_id of policy.selected) {
@@ -515,31 +539,63 @@ const execute = async (make: (on_event: EventHandler) => Backend, run: RunSpec):
 	};
 };
 
+/** Chain-dense histories: one store, cascade, many observations that all carry provenance. */
+const chain_arb = fc.record({
+	specs: fc.uniqueArray(
+		spec_arb.map((spec) => ({ ...spec, store_id: "s1", entity_key: undefined })),
+		{ selector: (s) => s.version, minLength: 2, maxLength: 5 },
+	),
+	links: fc.constant([] as RawRun["links"]),
+	obs: fc.array(fc.record({ spec_idx: fc.nat({ max: 4 }), derived_idx: fc.nat({ max: 4 }) }), {
+		minLength: 2,
+		maxLength: 8,
+	}),
+	policy: fc.constant<RawRun["policy"]>({
+		selected: ["s1"],
+		keep_latest: 1,
+		keep_newer_than: undefined,
+		obs_policy: "cascade",
+		protect_versions: [],
+	}),
+});
+
+const second_run_deletes_nothing = fc.asyncProperty(run_arb, async (raw) => {
+	const run = build_run(raw);
+	const done = await execute(make_memory, run);
+	const second = await gc(done.backend, gc_opts(run.policy, done.tracker));
+	if (!second.ok) throw new Error(`second gc failed — ${describe_error(second)}`);
+	if (second.value.versions_deleted !== 0 || second.value.blobs_deleted !== 0) {
+		throw new Error(
+			`second run not idempotent: versions_deleted=${String(second.value.versions_deleted)} blobs_deleted=${String(second.value.blobs_deleted)}`,
+		);
+	}
+	if (run.policy.obs_policy === "cascade" && second.value.observations_deleted !== 0) {
+		throw new Error(`second run cascaded observations again: ${String(second.value.observations_deleted)}`);
+	}
+	if (second.value.versions_kept !== done.summary.versions_kept) {
+		throw new Error(
+			`second run versions_kept ${String(second.value.versions_kept)} != first run ${String(done.summary.versions_kept)}`,
+		);
+	}
+	await assert_surviving_set(done.backend, run, done.expected);
+	await assert_no_dangling(done.backend, run, done.expected);
+});
+
 describe("property: gc() laws", () => {
 	const fc_options = { numRuns: 50, endOnFailure: true } as const;
 
 	test("law 1: a second run with the same options deletes nothing (idempotent)", async () => {
+		await fc.assert(second_run_deletes_nothing, fc_options);
+	});
+
+	test("law 1 regression: a cascaded observation's derived_from no longer needs a second run", async () => {
+		await fc.assert(second_run_deletes_nothing, { ...fc_options, seed: 667805678, path: "45" });
+	});
+
+	test("law 6: one run reaches the end state of repeating single passes until nothing changes", async () => {
 		await fc.assert(
-			fc.asyncProperty(run_arb, async (raw) => {
-				const run = build_run(raw);
-				const done = await execute(make_memory, run);
-				const second = await gc(done.backend, gc_opts(run.policy, done.tracker));
-				if (!second.ok) throw new Error(`second gc failed — ${describe_error(second)}`);
-				if (second.value.versions_deleted !== 0 || second.value.blobs_deleted !== 0) {
-					throw new Error(
-						`second run not idempotent: versions_deleted=${String(second.value.versions_deleted)} blobs_deleted=${String(second.value.blobs_deleted)}`,
-					);
-				}
-				if (run.policy.obs_policy === "cascade" && second.value.observations_deleted !== 0) {
-					throw new Error(`second run cascaded observations again: ${String(second.value.observations_deleted)}`);
-				}
-				if (second.value.versions_kept !== done.summary.versions_kept) {
-					throw new Error(
-						`second run versions_kept ${String(second.value.versions_kept)} != first run ${String(done.summary.versions_kept)}`,
-					);
-				}
-				await assert_surviving_set(done.backend, run, done.expected);
-				await assert_no_dangling(done.backend, run, done.expected);
+			fc.asyncProperty(chain_arb, async (raw) => {
+				await execute(make_memory, build_run(raw));
 			}),
 			fc_options,
 		);

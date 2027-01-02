@@ -686,12 +686,14 @@ export function create_file_backend(config: FileBackendConfig): Backend {
 
 			// Commit phase. Data first (idempotent — content-addressed), then
 			// meta (the source of truth for visibility), then observations.
+			// A batch made ONLY of deletes renames observations before meta, so a
+			// partial commit never leaves one pointing at removed meta.
 			// Mid-flight failure leaves the staging dir for `recover()`.
-			const renames: { staged: string; live: string }[] = [
-				...data_writes,
-				...meta_writes,
-				...(obs_write ? [obs_write] : []),
-			];
+			const observation_writes = obs_write ? [obs_write] : [];
+			const removals_only = ops.every((op) => op.type === "meta_delete" || op.type === "observation_delete");
+			const renames: { staged: string; live: string }[] = removals_only
+				? [...observation_writes, ...meta_writes]
+				: [...data_writes, ...meta_writes, ...observation_writes];
 
 			pending_claims.forEach((key, name) => claimed_names.set(name, key));
 
